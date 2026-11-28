@@ -1527,6 +1527,29 @@ function estimateFeedLagMs(exchMs, samplesRef) {
   };
 }
 
+
+const LAYOUT_KEY = "chart_desk_layout_";
+
+function loadSymbolLayout(sym) {
+  try {
+    const raw = localStorage.getItem(LAYOUT_KEY + String(sym || "").toUpperCase());
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function saveSymbolLayout(sym, layout) {
+  try {
+    localStorage.setItem(
+      LAYOUT_KEY + String(sym || "").toUpperCase(),
+      JSON.stringify(layout)
+    );
+  } catch {}
+}
+
+
 export default function App() {
 
   const initial = useMemo(() => readParams(), []);
@@ -1701,6 +1724,7 @@ export default function App() {
   });
   const [shareHint, setShareHint] = useState("");
   const [trendDraft, setTrendDraft] = useState(null);
+  const [fitNonce, setFitNonce] = useState(0);
 
   const drawingsSymbolRef = useRef(symbol);
   useEffect(() => {
@@ -1729,6 +1753,97 @@ export default function App() {
     }
     setTrendDraft(null);
   }, [symbol]);
+
+  // Restore per-symbol layout (TF, overlays, panes)
+  useEffect(() => {
+    const lay = loadSymbolLayout(symbol);
+    if (!lay || typeof lay !== "object") return;
+    try {
+      if (lay.interval && INTERVALS.some((i) => i.id === lay.interval)) {
+        setInterval(lay.interval);
+      }
+      if (lay.overlayPreset) setOverlayPreset(lay.overlayPreset);
+      if (typeof lay.showPriorDay === "boolean") setShowPriorDay(lay.showPriorDay);
+      if (typeof lay.showLiveLine === "boolean") setShowLiveLine(lay.showLiveLine);
+      if (typeof lay.showSetupLevels === "boolean") setShowSetupLevels(lay.showSetupLevels);
+      if (typeof lay.showLongShort === "boolean") setShowLongShort(lay.showLongShort);
+      if (typeof lay.showBookWalls === "boolean") setShowBookWalls(lay.showBookWalls);
+      if (typeof lay.showLiqOverlay === "boolean") setShowLiqOverlay(lay.showLiqOverlay);
+      if (typeof lay.showMultiTf === "boolean") setShowMultiTf(lay.showMultiTf);
+      if (typeof lay.showCompare === "boolean") setShowCompare(lay.showCompare);
+      if (lay.compareSymbol) {
+        setCompareSymbol(lay.compareSymbol);
+        setCompareInput(displaySymbol(lay.compareSymbol));
+      }
+      if (typeof lay.showSma50 === "boolean") setShowSma50(lay.showSma50);
+      if (typeof lay.showSma200 === "boolean") setShowSma200(lay.showSma200);
+      if (typeof lay.showEma9 === "boolean") setShowEma9(lay.showEma9);
+      if (typeof lay.showEma21 === "boolean") setShowEma21(lay.showEma21);
+      if (typeof lay.showEma50 === "boolean") setShowEma50(lay.showEma50);
+      if (typeof lay.showBb === "boolean") setShowBb(lay.showBb);
+      if (typeof lay.showVwap === "boolean") setShowVwap(lay.showVwap);
+      if (typeof lay.showRsi === "boolean") setShowRsi(lay.showRsi);
+      if (typeof lay.showMacd === "boolean") setShowMacd(lay.showMacd);
+      if (typeof lay.showStoch === "boolean") setShowStoch(lay.showStoch);
+      if (typeof lay.showAtr === "boolean") setShowAtr(lay.showAtr);
+    } catch (_) {}
+  }, [symbol]);
+
+  useEffect(() => {
+    const t = window.setTimeout(function () {
+      saveSymbolLayout(symbol, {
+        interval: interval,
+        overlayPreset: overlayPreset,
+        showPriorDay: showPriorDay,
+        showLiveLine: showLiveLine,
+        showSetupLevels: showSetupLevels,
+        showLongShort: showLongShort,
+        showBookWalls: showBookWalls,
+        showLiqOverlay: showLiqOverlay,
+        showMultiTf: showMultiTf,
+        showCompare: showCompare,
+        compareSymbol: compareSymbol,
+        showSma50: showSma50,
+        showSma200: showSma200,
+        showEma9: showEma9,
+        showEma21: showEma21,
+        showEma50: showEma50,
+        showBb: showBb,
+        showVwap: showVwap,
+        showRsi: showRsi,
+        showMacd: showMacd,
+        showStoch: showStoch,
+        showAtr: showAtr,
+      });
+    }, 400);
+    return () => window.clearTimeout(t);
+  }, [
+    symbol,
+    interval,
+    overlayPreset,
+    showPriorDay,
+    showLiveLine,
+    showSetupLevels,
+    showLongShort,
+    showBookWalls,
+    showLiqOverlay,
+    showMultiTf,
+    showCompare,
+    compareSymbol,
+    showSma50,
+    showSma200,
+    showEma9,
+    showEma21,
+    showEma50,
+    showBb,
+    showVwap,
+    showRsi,
+    showMacd,
+    showStoch,
+    showAtr,
+  ]);
+
+
 
 
   // Per-symbol drawings for compare workspace
@@ -2397,6 +2512,80 @@ export default function App() {
     setSymbolInput(displaySymbol(next));
   };
 
+
+  // Keyboard shortcuts (ignore when typing in inputs)
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target && e.target.isContentEditable)) return;
+
+      if (e.key === "Escape") {
+        setDrawTool("none");
+        setTrendDraft(null);
+        setCompareTrendDraft(null);
+        setShowIndBox(false);
+        setShowOverlayBox(false);
+        setShowWatch(false);
+        setShowSetup(false);
+        setShowAnalysis(false);
+        return;
+      }
+      if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        setFitNonce((n) => n + 1);
+        return;
+      }
+      if (e.key >= "1" && e.key <= "7") {
+        const idx = parseInt(e.key, 10) - 1;
+        if (INTERVALS[idx]) {
+          e.preventDefault();
+          setInterval(INTERVALS[idx].id);
+        }
+        return;
+      }
+      if (e.key === "a" || e.key === "A") {
+        e.preventDefault();
+        setAlertsOn((v) => !v);
+        return;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+
+  const pinSetupToChart = () => {
+    if (!spotSetup || !spotSetup.side) return;
+    const ts = Date.now();
+    const add = [];
+    const pushH = (price, label) => {
+      if (!Number.isFinite(price)) return;
+      add.push({
+        id: "setup-pin-" + label + "-" + ts,
+        type: "hline",
+        price: price,
+        label: label,
+      });
+    };
+    pushH(spotSetup.entryHigh, "Entry");
+    if (
+      Number.isFinite(spotSetup.entryLow) &&
+      Number.isFinite(spotSetup.entryHigh) &&
+      Math.abs(spotSetup.entryHigh - spotSetup.entryLow) /
+        Math.max(Math.abs(spotSetup.entryHigh), 1e-9) >
+        0.0005
+    ) {
+      pushH(spotSetup.entryLow, "EntryLo");
+    }
+    pushH(spotSetup.stop, "Stop");
+    pushH(spotSetup.t1, "T1");
+    pushH(spotSetup.t2, "T2");
+    if (!add.length) return;
+    setDrawings((prev) => prev.concat(add));
+    setShowSetupLevels(true);
+    setPaneFocus("main");
+  };
+
   const last = bars[bars.length - 1];
   const sessionOverlay = useMemo(() => {
     if (!showSessions) return [];
@@ -3008,7 +3197,23 @@ export default function App() {
                   <div style={{ color: "#8b9bb4" }}>· {spotSetup.sizeNote}</div>
                 ) : null}
               </div>
-              <div
+                            {spotSetup.side ? (
+                <button
+                  type="button"
+                  className="interval-btn active"
+                  style={{
+                    width: "100%",
+                    marginBottom: 8,
+                    fontSize: "0.72rem",
+                    padding: "6px 10px",
+                  }}
+                  onClick={pinSetupToChart}
+                  title="Add entry/stop/targets as horizontal drawings"
+                >
+                  Pin levels to chart
+                </button>
+              ) : null}
+<div
                 style={{
                   borderTop: "1px solid rgba(148,163,184,0.12)",
                   paddingTop: 8,
@@ -4030,6 +4235,7 @@ export default function App() {
               trendDraft={trendDraft}
               onTrendDraft={setTrendDraft}
               overlayLevels={chartOverlays}
+              fitNonce={fitNonce}
             />
           ) : (
             <div className="chart-panel" style={{ display: "grid", placeItems: "center", color: "#8b9bb4" }}>
@@ -4109,7 +4315,7 @@ export default function App() {
               : status}
           </>
         )}
-        <span className="hint"> · Double-click chart to fit · $0 stack: LWC + Coinbase / Binance.US</span>
+        <span className="hint"> · F fit · Esc tool off · 1–7 TF · Double-click fit · $0 stack: LWC + Coinbase / Binance.US</span>
       </footer>
     </div>
   );

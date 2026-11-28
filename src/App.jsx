@@ -1609,6 +1609,8 @@ export default function App() {
     }
   });
   const [alertLog, setAlertLog] = useState([]);
+  const [alertFlash, setAlertFlash] = useState(false);
+  const alertFlashTimer = useRef(null);
   const lastPriceRef = useRef(null);
   const firedRef = useRef({});
 
@@ -2620,6 +2622,11 @@ export default function App() {
         at: new Date().toLocaleTimeString(),
       };
       setAlertLog((log) => [entry].concat(log).slice(0, 12));
+      setAlertFlash(true);
+      if (alertFlashTimer.current) window.clearTimeout(alertFlashTimer.current);
+      alertFlashTimer.current = window.setTimeout(function () {
+        setAlertFlash(false);
+      }, 700);
 
       try {
         if (
@@ -3850,7 +3857,7 @@ export default function App() {
           </button>
         </aside>
 
-        <main className={"chart-wrap" + (showMultiTf ? " multi-tf" : "") + (showCompare ? " compare-assets" : "")}>
+        <main className={"chart-wrap" + (showMultiTf ? " multi-tf" : "") + (showCompare ? " compare-assets" : "") + (alertFlash ? " alert-flash" : "")}>
           {drawTool !== "none" ? (
             <div className="draw-banner">
               <span>
@@ -3937,6 +3944,7 @@ export default function App() {
               trendDraft={trendDraft}
               onTrendDraft={setTrendDraft}
               overlayLevels={chartOverlays}
+              liveLabel={liveState}
             />
           ) : (
             <div className="chart-panel" style={{ display: "grid", placeItems: "center", color: "#8b9bb4" }}>

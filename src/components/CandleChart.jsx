@@ -72,6 +72,7 @@ export default function CandleChart({
   onTrendDraft,
   overlayLevels = [],
   liveLabel = "",
+  fitNonce = 0,
 }) {
   const priceRef = useRef(null);
   const rsiRef = useRef(null);
@@ -1165,6 +1166,16 @@ export default function CandleChart({
       } catch (_) {}
     });
   }, [overlayLevels, bars]);
+
+
+  useEffect(() => {
+    if (!fitNonce) return;
+    const s = seriesRef.current;
+    if (!s || !s.priceChart) return;
+    try {
+      s.priceChart.timeScale().fitContent();
+    } catch (_) {}
+  }, [fitNonce]);
 
   return (
     <>

@@ -1170,15 +1170,6 @@ export default function CandleChart({
     <>
       <div className={"chart-panel" + (lastPulse ? " tick-flash" : "")}>
         <div className="chart-el" ref={priceRef} />
-        {liveLabel ? (
-          <div
-            className={
-              "live-chip" + (liveLabel.indexOf("LIVE") >= 0 ? " on" : "")
-            }
-          >
-            {liveLabel}
-          </div>
-        ) : null}
         {hudInfo ? (
           <div className="chart-hud">
             <div className="hud-row">

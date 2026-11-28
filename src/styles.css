@@ -779,3 +779,57 @@ select {
   color: #6b7c93;
   letter-spacing: 0.03em;
 }
+
+/* LIVE chip next to Share */
+.top-live-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 99px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(11, 14, 17, 0.9);
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: #8b9bb4;
+  white-space: nowrap;
+  max-width: 200px;
+}
+
+.top-live-chip.on {
+  color: #39ff14;
+  border-color: rgba(57, 255, 20, 0.4);
+}
+
+.top-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #6b7c93;
+  flex: 0 0 auto;
+}
+
+.top-live-chip.on .top-live-dot {
+  background: #39ff14;
+  box-shadow: 0 0 8px rgba(57, 255, 20, 0.8);
+  animation: livePulse 1.8s ease-in-out infinite;
+}
+
+.top-live-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.top-live-lag {
+  color: #94a3b8;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding-left: 4px;
+  border-left: 1px solid rgba(148, 163, 184, 0.2);
+  margin-left: 2px;
+}
+
+.top-live-chip.on .top-live-lag {
+  color: #a7f3d0;
+}

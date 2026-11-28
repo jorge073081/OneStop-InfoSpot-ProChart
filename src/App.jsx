@@ -1746,7 +1746,7 @@ export default function App() {
     run();
     timer = window.setInterval(function () {
       run();
-    }, 12 * 1000);
+    }, 15 * 1000);
 
     return () => {
       cancelled = true;
@@ -2094,7 +2094,17 @@ export default function App() {
       }, delay);
     };
 
-    const applyCoinbaseTrade = (price, tradeSize, tradeTime) => {
+    let pendingTrade = null;
+    let tradeRaf = null;
+
+    const flushTrade = () => {
+      tradeRaf = null;
+      const t = pendingTrade;
+      pendingTrade = null;
+      if (!t) return;
+      const price = t.price;
+      const tradeSize = t.tradeSize;
+      const tradeTime = t.tradeTime;
       const bucketSec = INTERVAL_SECONDS[interval] || 86400;
       const candleStart = Math.floor(tradeTime / bucketSec) * bucketSec;
 
@@ -2138,6 +2148,20 @@ export default function App() {
         setMultiBarsB((prev) =>
           applyLiveTrade(prev, price, tradeSize, tradeTime, secB)
         );
+      }
+    };
+
+    const applyCoinbaseTrade = (price, tradeSize, tradeTime) => {
+      // Coalesce many ticks into one React update per animation frame
+      if (pendingTrade) {
+        pendingTrade.price = price;
+        pendingTrade.tradeSize = (pendingTrade.tradeSize || 0) + (tradeSize || 0);
+        pendingTrade.tradeTime = tradeTime;
+      } else {
+        pendingTrade = { price: price, tradeSize: tradeSize || 0, tradeTime: tradeTime };
+      }
+      if (tradeRaf == null) {
+        tradeRaf = window.requestAnimationFrame(flushTrade);
       }
     };
 
@@ -2296,6 +2320,13 @@ export default function App() {
       isCancelled = true;
       clearTimers();
       closeWs();
+      if (tradeRaf != null) {
+        try {
+          window.cancelAnimationFrame(tradeRaf);
+        } catch (_) {}
+        tradeRaf = null;
+      }
+      pendingTrade = null;
     };
   }, [symbol, interval, dataSource, bars.length > 0]);
 

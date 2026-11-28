@@ -43,6 +43,22 @@ export default function MiniChart({ bars, label }) {
     });
 
     chartRef.current = { chart, series };
+
+    const onDbl = () => {
+      try {
+        chart.timeScale().fitContent();
+      } catch (_) {}
+    };
+    try {
+      if (typeof chart.subscribeDblClick === "function") {
+        chart.subscribeDblClick(onDbl);
+      } else {
+        el.addEventListener("dblclick", onDbl);
+      }
+    } catch (_) {
+      el.addEventListener("dblclick", onDbl);
+    }
+
     fittedRef.current = false;
 
     const saveRange = () => {
@@ -66,6 +82,9 @@ export default function MiniChart({ bars, label }) {
     const t2 = window.setTimeout(applySize, 250);
 
     return () => {
+      try {
+        el.removeEventListener("dblclick", onDbl);
+      } catch (_) {}
       ro.disconnect();
       window.clearTimeout(t1);
       window.clearTimeout(t2);

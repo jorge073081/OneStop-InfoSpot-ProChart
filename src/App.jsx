@@ -1501,6 +1501,32 @@ function bookLiquidityLevels(book) {
 }
 
 
+
+/** One-way lag estimate: median(local − exchange) minus best-case clock offset. */
+function estimateFeedLagMs(exchMs, samplesRef) {
+  if (!Number.isFinite(exchMs)) return null;
+  const raw = Date.now() - exchMs;
+  const buf = samplesRef.current;
+  buf.push(raw);
+  if (buf.length > 40) buf.shift();
+  const sorted = buf.slice().sort(function (a, b) {
+    return a - b;
+  });
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const best = sorted[0]; // most negative / smallest = clock skew floor
+  // Network-ish component after removing stable clock offset
+  let net = median - best;
+  if (net < 0) net = 0;
+  // If clocks are tightly aligned and path is fast, net can be ~0–2ms — show that
+  // honestly as a small band, not "zero latency"
+  return {
+    raw: raw,
+    net: Math.round(net),
+    median: Math.round(median),
+    samples: buf.length,
+  };
+}
+
 export default function App() {
 
   const initial = useMemo(() => readParams(), []);
@@ -1512,6 +1538,8 @@ export default function App() {
   const [status, setStatus] = useState("Loading…");
   const [liveState, setLiveState] = useState("Connecting…");
   const [liveLagMs, setLiveLagMs] = useState(null);
+  const lagSamplesRef = useRef([]);
+  const lagUiAtRef = useRef(0);
   const [error, setError] = useState("");
   const [alignInfo, setAlignInfo] = useState({ label: "TF —", title: "Multi-TF alignment", tone: "muted" });
   const [watchlist, setWatchlist] = useState(() => {
@@ -2173,6 +2201,7 @@ export default function App() {
       closeWs();
       setLiveState("Connecting…");
       setLiveLagMs(null);
+      lagSamplesRef.current = [];
       const product = toCoinbaseProduct(symbol);
 
       try {
@@ -2222,8 +2251,15 @@ export default function App() {
             ? Math.floor(exchMs / 1000)
             : Math.floor(Date.now() / 1000);
           if (Number.isFinite(exchMs)) {
-            const lag = Math.max(0, Date.now() - exchMs);
-            setLiveLagMs(lag);
+            const est = estimateFeedLagMs(exchMs, lagSamplesRef);
+            if (est) {
+              const now = Date.now();
+              // UI at most ~4Hz — avoids render spam; value is rolling estimate
+              if (now - lagUiAtRef.current > 250) {
+                lagUiAtRef.current = now;
+                setLiveLagMs(est.net);
+              }
+            }
           }
           applyCoinbaseTrade(price, tradeSize, tradeTime);
         } catch (_) {}
@@ -2282,8 +2318,17 @@ export default function App() {
           };
           if (!Number.isFinite(liveBar.close)) return;
           try {
-            const evtMs = k.T || k.E || (liveBar.time * 1000);
-            if (evtMs) setLiveLagMs(Math.max(0, Date.now() - Number(evtMs)));
+            const evtMs = Number(k.T || k.E || liveBar.time * 1000);
+            if (Number.isFinite(evtMs)) {
+              const est = estimateFeedLagMs(evtMs, lagSamplesRef);
+              if (est) {
+                const now = Date.now();
+                if (now - lagUiAtRef.current > 250) {
+                  lagUiAtRef.current = now;
+                  setLiveLagMs(est.net);
+                }
+              }
+            }
           } catch (_) {}
 
           setBars((prevBars) => {
@@ -3554,10 +3599,10 @@ export default function App() {
             }
             title={
               liveLagMs != null
-                ? "Feed lag ≈ " +
+                ? "Estimated feed lag ~" +
                   liveLagMs +
-                  " ms (local clock − exchange event time)."
-                : "Live feed status"
+                  " ms after clock-offset correction (rolling median). Not zero-latency; exchange + network path remains."
+                : "Live feed status — lag appears after a few ticks"
             }
           >
             <span className="top-live-dot" />
@@ -3568,9 +3613,11 @@ export default function App() {
             </span>
             {liveLagMs != null && String(liveState).indexOf("LIVE") >= 0 ? (
               <span className="top-live-lag">
-                {liveLagMs < 1000
-                  ? liveLagMs + " ms"
-                  : (liveLagMs / 1000).toFixed(1) + " s"}
+                {liveLagMs < 5
+                  ? "~" + Math.max(liveLagMs, 1) + "–5 ms"
+                  : liveLagMs < 1000
+                    ? "~" + liveLagMs + " ms"
+                    : "~" + (liveLagMs / 1000).toFixed(1) + " s"}
               </span>
             ) : null}
           </div>

@@ -1581,6 +1581,9 @@ export default function App() {
   const [compareSymbol, setCompareSymbol] = useState("ETHUSDT");
   const [compareBars, setCompareBars] = useState([]);
   const [compareStatus, setCompareStatus] = useState("");
+  const [compareDrawings, setCompareDrawings] = useState([]);
+  const [compareTrendDraft, setCompareTrendDraft] = useState(null);
+  const [paneFocus, setPaneFocus] = useState("main"); // main | compare
   const [multiBarsA, setMultiBarsA] = useState([]);
   const [multiBarsB, setMultiBarsB] = useState([]);
   const [multiLabelA, setMultiLabelA] = useState("");
@@ -1668,14 +1671,57 @@ export default function App() {
   const [shareHint, setShareHint] = useState("");
   const [trendDraft, setTrendDraft] = useState(null);
 
+  const drawingsSymbolRef = useRef(symbol);
   useEffect(() => {
+    // On symbol change, skip saving prior chart's drawings into the new symbol key
+    if (drawingsSymbolRef.current !== symbol) {
+      drawingsSymbolRef.current = symbol;
+      try {
+        writeParams(symbol, interval, drawings);
+      } catch {}
+      return;
+    }
     try {
-      localStorage.setItem(`chart_desk_drawings_${symbol}`, JSON.stringify(drawings));
+      localStorage.setItem("chart_desk_drawings_" + symbol, JSON.stringify(drawings));
     } catch {}
     try {
       writeParams(symbol, interval, drawings);
     } catch {}
   }, [drawings, symbol, interval]);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("chart_desk_drawings_" + symbol);
+      setDrawings(saved ? JSON.parse(saved) : []);
+    } catch {
+      setDrawings([]);
+    }
+    setTrendDraft(null);
+  }, [symbol]);
+
+
+  // Per-symbol drawings for compare workspace
+  useEffect(() => {
+    if (!showCompare) return;
+    try {
+      const saved = localStorage.getItem("chart_desk_drawings_" + compareSymbol);
+      setCompareDrawings(saved ? JSON.parse(saved) : []);
+    } catch {
+      setCompareDrawings([]);
+    }
+    setCompareTrendDraft(null);
+  }, [compareSymbol, showCompare]);
+
+  useEffect(() => {
+    if (!showCompare || !compareSymbol) return;
+    try {
+      localStorage.setItem(
+        "chart_desk_drawings_" + compareSymbol,
+        JSON.stringify(compareDrawings)
+      );
+    } catch {}
+  }, [compareDrawings, compareSymbol, showCompare]);
+
 
   // Order book liquidity panel — only while open; never touches chart bars
   useEffect(() => {
@@ -2885,7 +2931,35 @@ export default function App() {
           ) : null}
         </div>
 
-<div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+
+        <span
+          className={
+            "interval-btn" + (alignInfo.tone === "up" ? " active" : "")
+          }
+          title={alignInfo.title}
+          style={{
+            cursor: "default",
+            pointerEvents: "none",
+            fontSize: "0.72rem",
+            fontWeight: 600,
+            color:
+              alignInfo.tone === "up"
+                ? "#39FF14"
+                : alignInfo.tone === "down"
+                  ? "#FF073A"
+                  : undefined,
+            borderColor:
+              alignInfo.tone === "up"
+                ? "rgba(57,255,20,0.45)"
+                : alignInfo.tone === "down"
+                  ? "rgba(255,7,58,0.45)"
+                  : undefined,
+          }}
+        >
+          {alignInfo.label}
+        </span>
+
+        <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
           <button
             type="button"
             className={"interval-btn" + (showAnalysis ? " active" : "")}
@@ -3423,42 +3497,7 @@ export default function App() {
           ) : null}
         </div>
 
-<div
-          className="intervals"
-          title={alignInfo.title}
-          style={{ alignItems: "center" }}
-        >
-          <span
-            className={
-              "interval-btn" +
-              (alignInfo.tone === "up" ? " active" : "")
-            }
-            style={{
-              cursor: "default",
-              pointerEvents: "none",
-              opacity: 0.95,
-              color:
-                alignInfo.tone === "up"
-                  ? "#22c55e"
-                  : alignInfo.tone === "down"
-                    ? "#ef4444"
-                    : undefined,
-              borderColor:
-                alignInfo.tone === "up"
-                  ? "rgba(34,197,94,0.45)"
-                  : alignInfo.tone === "down"
-                    ? "rgba(239,68,68,0.45)"
-                    : undefined,
-              fontSize: "0.78rem",
-              fontWeight: 600,
-              letterSpacing: "0.02em",
-            }}
-          >
-            {alignInfo.label}
-          </span>
-        </div>
-
-        <div className="meta" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+<div className="meta" style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button
             type="button"
             className="interval-btn"
@@ -3663,16 +3702,23 @@ export default function App() {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      const next = normalizeSymbol(compareInput);
+                      const next = normalizeSymbol(compareInput.trim() || "ETH-USD");
                       setCompareSymbol(next);
                       setCompareInput(displaySymbol(next));
+                      setPaneFocus("compare");
                     }}
                     className="side-compare-form"
                   >
                     <input
                       value={compareInput}
                       onChange={(e) => setCompareInput(e.target.value)}
+                      onBlur={() => {
+                        const next = normalizeSymbol(compareInput.trim() || compareSymbol);
+                        setCompareSymbol(next);
+                        setCompareInput(displaySymbol(next));
+                      }}
                       placeholder="ETH-USD"
+                      autoComplete="off"
                     />
                     <button type="submit">Go</button>
                   </form>
@@ -3818,7 +3864,10 @@ export default function App() {
             </div>
           ) : null}
 
-          <div className="multi-main">
+          <div
+            className={"multi-main" + (paneFocus === "main" ? " focused" : "")}
+            onMouseDown={() => setPaneFocus("main")}
+          >
           {overlayLegend.length ? (
             <div className="overlay-legend" aria-label="Active overlays">
               {overlayLegend.map(function (c) {
@@ -3851,7 +3900,7 @@ export default function App() {
               showMacd={showMacd}
               showStoch={showStoch}
               showAtr={showAtr}
-              drawTool={drawTool}
+              drawTool={paneFocus === "main" ? drawTool : "none"}
               drawings={showSessions ? drawings.concat(sessionOverlay) : drawings}
               onAddDrawing={(d) => setDrawings((prev) => [...prev, d])}
               trendDraft={trendDraft}
@@ -3870,16 +3919,51 @@ export default function App() {
               <MiniChart bars={multiBarsB} label={multiLabelB || "TF-B"} />
             </>
           ) : null}
-          {showCompare ? (
-            <MiniChart
-              bars={compareBars}
-              label={
-                (compareStatus || displaySymbol(compareSymbol)) +
-                " · " +
-                String(interval).toUpperCase()
+                    {showCompare ? (
+            <div
+              className={
+                "compare-workspace" + (paneFocus === "compare" ? " focused" : "")
               }
-            />
+              onMouseDown={() => setPaneFocus("compare")}
+            >
+              <div className="pane-label">
+                {displaySymbol(compareSymbol)} · {String(interval).toUpperCase()}
+                {paneFocus === "compare" ? " · drawing" : ""}
+                {compareStatus ? " · " + compareStatus : ""}
+              </div>
+              {compareBars.length > 0 ? (
+                <CandleChart
+                  bars={compareBars}
+                  symbol={compareSymbol}
+                  interval={interval}
+                  showSma50={showSma50}
+                  showSma200={showSma200}
+                  showEma9={showEma9}
+                  showEma21={showEma21}
+                  showEma50={showEma50}
+                  showBb={showBb}
+                  showVwap={showVwap}
+                  showRsi={showRsi}
+                  showMacd={showMacd}
+                  showStoch={showStoch}
+                  showAtr={showAtr}
+                  drawTool={paneFocus === "compare" ? drawTool : "none"}
+                  drawings={compareDrawings}
+                  onAddDrawing={(d) =>
+                    setCompareDrawings((prev) => prev.concat([d]))
+                  }
+                  trendDraft={compareTrendDraft}
+                  onTrendDraft={setCompareTrendDraft}
+                  overlayLevels={[]}
+                />
+              ) : (
+                <div className="chart-panel" style={{ display: "grid", placeItems: "center", color: "#8b9bb4" }}>
+                  {compareStatus || "Load compare symbol"}
+                </div>
+              )}
+            </div>
           ) : null}
+
         </main>
       </div>
 

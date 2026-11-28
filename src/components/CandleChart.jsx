@@ -71,6 +71,7 @@ export default function CandleChart({
   trendDraft,
   onTrendDraft,
   overlayLevels = [],
+  liveLabel = "",
 }) {
   const priceRef = useRef(null);
   const rsiRef = useRef(null);
@@ -115,6 +116,10 @@ export default function CandleChart({
   const onDraftRef = useRef(onTrendDraft);
   const isRestoringRef = useRef(false);
   const [hudInfo, setHudInfo] = useState(null);
+  const [lastPulse, setLastPulse] = useState(false);
+  const lastCloseRef = useRef(null);
+  const pulseTimerRef = useRef(null);
+
 
   useEffect(() => {
     barsRef.current = bars;
@@ -1058,6 +1063,16 @@ export default function CandleChart({
           s.candle.setData(buildPaddedCandles(bars));
         } catch (_) {}
       }
+
+      // Last-candle flash (visual only — real last print)
+      if (lastCloseRef.current !== last.close) {
+        lastCloseRef.current = last.close;
+        setLastPulse(true);
+        if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+        pulseTimerRef.current = window.setTimeout(function () {
+          setLastPulse(false);
+        }, 420);
+      }
       try {
         s.volume.update({
           time: last.time,
@@ -1153,20 +1168,47 @@ export default function CandleChart({
 
   return (
     <>
-      <div className="chart-panel">
+      <div className={"chart-panel" + (lastPulse ? " tick-flash" : "")}>
         <div className="chart-el" ref={priceRef} />
+        {liveLabel ? (
+          <div
+            className={
+              "live-chip" + (liveLabel.indexOf("LIVE") >= 0 ? " on" : "")
+            }
+          >
+            {liveLabel}
+          </div>
+        ) : null}
         {hudInfo ? (
           <div className="chart-hud">
-            <span>O {Number(hudInfo.open).toPrecision(6)}</span>
-            <span>H {Number(hudInfo.high).toPrecision(6)}</span>
-            <span>L {Number(hudInfo.low).toPrecision(6)}</span>
-            <span>C {Number(hudInfo.close).toPrecision(6)}</span>
-            {hudInfo.pctBar != null ? (
-              <span className={hudInfo.pctBar >= 0 ? "hud-up" : "hud-down"}>
-                {hudInfo.pctBar >= 0 ? "+" : ""}
-                {hudInfo.pctBar.toFixed(2)}%
+            <div className="hud-row">
+              <span className="hud-k">O</span>
+              <span className="hud-v">{Number(hudInfo.open).toPrecision(6)}</span>
+              <span className="hud-k">H</span>
+              <span className="hud-v hud-up">{Number(hudInfo.high).toPrecision(6)}</span>
+              <span className="hud-k">L</span>
+              <span className="hud-v hud-down">{Number(hudInfo.low).toPrecision(6)}</span>
+              <span className="hud-k">C</span>
+              <span
+                className={
+                  "hud-v" +
+                  (hudInfo.pctBar != null
+                    ? hudInfo.pctBar >= 0
+                      ? " hud-up"
+                      : " hud-down"
+                    : "")
+                }
+              >
+                {Number(hudInfo.close).toPrecision(6)}
               </span>
-            ) : null}
+              {hudInfo.pctBar != null ? (
+                <span className={hudInfo.pctBar >= 0 ? "hud-pct hud-up" : "hud-pct hud-down"}>
+                  {hudInfo.pctBar >= 0 ? "+" : ""}
+                  {hudInfo.pctBar.toFixed(2)}%
+                </span>
+              ) : null}
+            </div>
+            <div className="hud-hint">Crosshair · real OHLC from series</div>
           </div>
         ) : null}
       </div>

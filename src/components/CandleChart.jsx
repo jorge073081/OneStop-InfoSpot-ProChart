@@ -3,14 +3,11 @@ import { createChart, ColorType, CrosshairMode } from "lightweight-charts";
 import { sma, ema, rsi, bollinger, macd, stoch, atr, vwap } from "../lib/ohlcv.js";
 
 const VIEWPORT_KEY_PREFIX = "chart_desk_viewport_";
-const FUTURE_SLOTS = 150;
-
 function viewportStorageKey(symbol, interval) {
-  const s = String(symbol || "default").toUpperCase();
-  const tf = String(interval || "1d");
-  return VIEWPORT_KEY_PREFIX + s + "_" + tf;
+  return VIEWPORT_KEY_PREFIX + String(symbol || "default").toUpperCase() + "_" + String(interval || "1d");
 }
 
+const FUTURE_SLOTS = 150;
 
 const COLORS = {
   bg: "#12161c",
@@ -118,7 +115,6 @@ export default function CandleChart({
   const onDraftRef = useRef(onTrendDraft);
   const isRestoringRef = useRef(false);
   const [hudInfo, setHudInfo] = useState(null);
-
 
   useEffect(() => {
     barsRef.current = bars;
@@ -314,15 +310,14 @@ export default function CandleChart({
       if (tA === tB) {
         tB = snapToValidTime(tA + getBarStep(barsRef.current));
       }
-      const edge = d.color || "rgba(34,211,238,0.9)";
       const top = s.priceChart.addLineSeries({
-        color: edge,
-        lineWidth: d.sessionBand ? 1 : 1,
+        color: "rgba(34,211,238,0.9)",
+        lineWidth: 1,
         lastValueVisible: false,
         priceLineVisible: false,
       });
       const bot = s.priceChart.addLineSeries({
-        color: edge,
+        color: "rgba(34,211,238,0.9)",
         lineWidth: 1,
         lastValueVisible: false,
         priceLineVisible: false,
@@ -337,28 +332,24 @@ export default function CandleChart({
           { time: tB, value: lo },
         ]);
       } catch (_) {}
-      // Mid guide for session bands (soft horizontal span markers via price lines optional)
-      if (!d.sessionBand) {
-        const soft = d.colorSoft || "rgba(34,211,238,0.45)";
-        const pl1 = s.candle.createPriceLine({
-          price: hi,
-          color: soft,
-          lineWidth: 1,
-          lineStyle: 2,
-          axisLabelVisible: true,
-          title: "R high",
-        });
-        const pl2 = s.candle.createPriceLine({
-          price: lo,
-          color: soft,
-          lineWidth: 1,
-          lineStyle: 2,
-          axisLabelVisible: true,
-          title: "R low",
-        });
-        s.priceLines.push({ id: d.id + "-h", line: pl1 });
-        s.priceLines.push({ id: d.id + "-l", line: pl2 });
-      }
+      const pl1 = s.candle.createPriceLine({
+        price: hi,
+        color: "rgba(34,211,238,0.45)",
+        lineWidth: 1,
+        lineStyle: 2,
+        axisLabelVisible: true,
+        title: "R high",
+      });
+      const pl2 = s.candle.createPriceLine({
+        price: lo,
+        color: "rgba(34,211,238,0.45)",
+        lineWidth: 1,
+        lineStyle: 2,
+        axisLabelVisible: true,
+        title: "R low",
+      });
+      s.priceLines.push({ id: d.id + "-h", line: pl1 });
+      s.priceLines.push({ id: d.id + "-l", line: pl2 });
       s.trendSeries.push({ id: d.id, series: top, extra: bot });
       return;
     }
@@ -373,7 +364,7 @@ export default function CandleChart({
         d.type === "fib"
           ? [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]
           : [0, 0.618, 1, 1.272, 1.618, 2.0, 2.618];
-      const colors = ["#94a3b8", "#38bdf8", "#22d3ee", "#eab308", "#f97316", "#ef4444", "#a78bfa"];
+      const colors = ["#94a3b8", "#38bdf8", "#22d3ee", "#eab308", "#f97316", "#FF073A", "#a78bfa"];
       levels.forEach((r, i) => {
         const price = d.type === "fib" ? hi - span * r : lo + span * r;
         const line = s.candle.createPriceLine({
@@ -493,17 +484,21 @@ export default function CandleChart({
       height: container.clientHeight,
     });
 
+    let viewportSaveTimer = null;
     const saveViewport = (range) => {
       if (isRestoringRef.current) return;
-      if (range && range.from != null && range.to != null) {
+      if (!(range && range.from != null && range.to != null)) return;
+      if (viewportSaveTimer != null) window.clearTimeout(viewportSaveTimer);
+      viewportSaveTimer = window.setTimeout(function () {
         try {
-          localStorage.setItem(viewportStorageKey(symbol, interval), JSON.stringify(range));
+          localStorage.setItem(
+            viewportStorageKey(symbol, interval),
+            JSON.stringify(range)
+          );
         } catch (_) {}
-      }
+      }, 300);
     };
     priceChart.timeScale().subscribeVisibleLogicalRangeChange(saveViewport);
-
-
 
     const candleSeries = priceChart.addCandlestickSeries({
       upColor: COLORS.up,
@@ -516,7 +511,7 @@ export default function CandleChart({
 
     priceChart.subscribeCrosshairMove((param) => {
       try {
-        if (!param || !param.time || !param.seriesData) {
+        if (!param || param.time === undefined || !param.seriesData) {
           setHudInfo(null);
           return;
         }
@@ -525,12 +520,6 @@ export default function CandleChart({
           setHudInfo(null);
           return;
         }
-        const list = barsRef.current || [];
-        const first = list[0];
-        const pctOpen =
-          first && first.open
-            ? ((raw.close - first.open) / first.open) * 100
-            : null;
         const pctBar =
           raw.open != null && raw.open !== 0
             ? ((raw.close - raw.open) / raw.open) * 100
@@ -542,13 +531,11 @@ export default function CandleChart({
           low: raw.low,
           close: raw.close,
           pctBar: pctBar,
-          pctOpen: pctOpen,
         });
       } catch (_) {
         setHudInfo(null);
       }
     });
-
 
     const volumeSeries = priceChart.addHistogramSeries({
       priceFormat: { type: "volume" },
@@ -974,7 +961,7 @@ export default function CandleChart({
     } catch (_) {}
 
     drawings.forEach((d) => applyDrawing(d, s));
-  }, [drawings, bars]);
+  }, [drawings]);
 
   // Bars / live updates
   useEffect(() => {
@@ -1035,22 +1022,16 @@ export default function CandleChart({
         if (saved) {
           const parsed = JSON.parse(saved);
           if (parsed && parsed.from != null && parsed.to != null) {
-            // Ignore saved views that sit far in history (e.g. 2016) while price is modern
-            const nearEnd = parsed.to >= bars.length - 30 || parsed.from >= bars.length - 150;
-            if (nearEnd) {
-              s.priceChart.timeScale().setVisibleLogicalRange(parsed);
-              restored = true;
-            }
+            s.priceChart.timeScale().setVisibleLogicalRange(parsed);
+            restored = true;
           }
         }
       } catch (_) {}
 
       if (!restored) {
-        // Always prefer recent candles (avoids landing on 2016-era history)
-        const from = Math.max(0, bars.length - 100);
         s.priceChart.timeScale().setVisibleLogicalRange({
-          from: from,
-          to: bars.length + 15,
+          from: Math.max(0, bars.length - 120),
+          to: bars.length + 20,
         });
       }
 
@@ -1062,22 +1043,21 @@ export default function CandleChart({
       // Re-apply drawings now that padded candles exist
       (drawingsRef.current || []).forEach((d) => applyDrawing(d, s));
     } else {
-      // Safe live update that preserves trailing future whitespace slots
-      // and keeps the user's pan/zoom (do not fitContent on every tick)
-      let prevRange = null;
+      // Live path: update last candle only (avoid full setData every tick)
+      const last = bars[bars.length - 1];
       try {
-        prevRange = s.priceChart.timeScale().getVisibleLogicalRange();
-      } catch (_) {}
-
-      s.candle.setData(buildPaddedCandles(bars));
-
-      if (prevRange) {
+        s.candle.update({
+          time: last.time,
+          open: last.open,
+          high: last.high,
+          low: last.low,
+          close: last.close,
+        });
+      } catch (_) {
         try {
-          s.priceChart.timeScale().setVisibleLogicalRange(prevRange);
+          s.candle.setData(buildPaddedCandles(bars));
         } catch (_) {}
       }
-
-      const last = bars[bars.length - 1];
       try {
         s.volume.update({
           time: last.time,
@@ -1085,75 +1065,75 @@ export default function CandleChart({
           color: last.close >= last.open ? "rgba(57,255,20,0.40)" : "rgba(255,7,58,0.40)",
         });
       } catch (_) {}
-      if (s.sma50) {
-        const d = sma(bars, 50);
-        if (d.length) try { s.sma50.update(d[d.length - 1]); } catch (_) {}
-      }
-      if (s.sma200) {
-        const d = sma(bars, 200);
-        if (d.length) try { s.sma200.update(d[d.length - 1]); } catch (_) {}
-      }
-      if (s.ema9) {
-        const d = ema(bars, 9);
-        if (d.length) try { s.ema9.update(d[d.length - 1]); } catch (_) {}
-      }
-      if (s.ema21) {
-        const d = ema(bars, 21);
-        if (d.length) try { s.ema21.update(d[d.length - 1]); } catch (_) {}
-      }
-      if (s.ema50) {
-        const d = ema(bars, 50);
-        if (d.length) try { s.ema50.update(d[d.length - 1]); } catch (_) {}
-      }
-      if (s.vwap) {
-        const d = vwap(bars);
-        if (d.length) try { s.vwap.update(d[d.length - 1]); } catch (_) {}
-      }
-      if (s.stochK) {
-        const st = stoch(bars, 14, 3);
-        if (st.k.length) try { s.stochK.update(st.k[st.k.length - 1]); } catch (_) {}
-        if (st.d.length) try { s.stochD.update(st.d[st.d.length - 1]); } catch (_) {}
-      }
-      if (s.atr) {
-        const d = atr(bars, 14);
-        if (d.length) try { s.atr.update(d[d.length - 1]); } catch (_) {}
-      }
-      if (s.rsi) {
-        const d = rsi(bars, 14);
-        if (d.length) try { s.rsi.update(d[d.length - 1]); } catch (_) {}
-      }
-      if (s.macdLine) {
-        const m = macd(bars);
-        if (m.macdLine.length) try { s.macdLine.update(m.macdLine[m.macdLine.length - 1]); } catch (_) {}
-        if (m.signalLine.length) try { s.macdSignal.update(m.signalLine[m.signalLine.length - 1]); } catch (_) {}
-        if (m.hist.length) {
-          const h = m.hist[m.hist.length - 1];
-          try {
-            s.macdHist.update({
-              time: h.time,
-              value: h.value,
-              color: h.value >= 0 ? COLORS.histUp : COLORS.histDown,
-            });
-          } catch (_) {}
+      const now = Date.now();
+      if (!s._lastIndAt || now - s._lastIndAt > 250) {
+        s._lastIndAt = now;
+        if (s.sma50) {
+          const d = sma(bars, 50);
+          if (d.length) try { s.sma50.update(d[d.length - 1]); } catch (_) {}
+        }
+        if (s.sma200) {
+          const d = sma(bars, 200);
+          if (d.length) try { s.sma200.update(d[d.length - 1]); } catch (_) {}
+        }
+        if (s.ema9) {
+          const d = ema(bars, 9);
+          if (d.length) try { s.ema9.update(d[d.length - 1]); } catch (_) {}
+        }
+        if (s.ema21) {
+          const d = ema(bars, 21);
+          if (d.length) try { s.ema21.update(d[d.length - 1]); } catch (_) {}
+        }
+        if (s.ema50) {
+          const d = ema(bars, 50);
+          if (d.length) try { s.ema50.update(d[d.length - 1]); } catch (_) {}
+        }
+        if (s.vwap) {
+          const d = vwap(bars);
+          if (d.length) try { s.vwap.update(d[d.length - 1]); } catch (_) {}
+        }
+        if (s.rsi) {
+          const d = rsi(bars, 14);
+          if (d.length) try { s.rsi.update(d[d.length - 1]); } catch (_) {}
+        }
+        if (s.stochK) {
+          const st = stoch(bars, 14, 3);
+          if (st.k.length) try { s.stochK.update(st.k[st.k.length - 1]); } catch (_) {}
+          if (st.d.length) try { s.stochD.update(st.d[st.d.length - 1]); } catch (_) {}
+        }
+        if (s.atr) {
+          const d = atr(bars, 14);
+          if (d.length) try { s.atr.update(d[d.length - 1]); } catch (_) {}
+        }
+        if (s.macdLine) {
+          const m = macd(bars);
+          if (m.macdLine.length) try { s.macdLine.update(m.macdLine[m.macdLine.length - 1]); } catch (_) {}
+          if (m.signalLine.length) try { s.macdSignal.update(m.signalLine[m.signalLine.length - 1]); } catch (_) {}
+          if (m.hist.length) {
+            const h = m.hist[m.hist.length - 1];
+            try {
+              s.macdHist.update({
+                time: h.time,
+                value: h.value,
+                color: h.value >= 0 ? COLORS.histUp : COLORS.histDown,
+              });
+            } catch (_) {}
+          }
         }
       }
     }
+
   }, [bars, showSma50, showSma200, showEma9, showEma21, showEma50, showBb, showVwap, showRsi, showMacd, showStoch, showAtr]);
 
 
-  // Level overlays: setup entry/stop/targets, PDH/PDL, live price
   useEffect(() => {
     const s = seriesRef.current;
     if (!s.candle) return;
-
     s.priceLines = s.priceLines.filter(({ id, line }) => {
       if (!String(id).startsWith("overlay-")) return true;
-      try {
-        s.candle.removePriceLine(line);
-      } catch (_) {}
+      try { s.candle.removePriceLine(line); } catch (_) {}
       return false;
     });
-
     const levels = Array.isArray(overlayLevels) ? overlayLevels : [];
     levels.forEach((lvl) => {
       if (lvl == null || !Number.isFinite(lvl.price)) return;
@@ -1171,17 +1151,16 @@ export default function CandleChart({
     });
   }, [overlayLevels, bars]);
 
-
   return (
     <>
       <div className="chart-panel">
         <div className="chart-el" ref={priceRef} />
         {hudInfo ? (
           <div className="chart-hud">
-            <span className="hud-o">O {Number(hudInfo.open).toPrecision(6)}</span>
-            <span className="hud-h">H {Number(hudInfo.high).toPrecision(6)}</span>
-            <span className="hud-l">L {Number(hudInfo.low).toPrecision(6)}</span>
-            <span className="hud-c">C {Number(hudInfo.close).toPrecision(6)}</span>
+            <span>O {Number(hudInfo.open).toPrecision(6)}</span>
+            <span>H {Number(hudInfo.high).toPrecision(6)}</span>
+            <span>L {Number(hudInfo.low).toPrecision(6)}</span>
+            <span>C {Number(hudInfo.close).toPrecision(6)}</span>
             {hudInfo.pctBar != null ? (
               <span className={hudInfo.pctBar >= 0 ? "hud-up" : "hud-down"}>
                 {hudInfo.pctBar >= 0 ? "+" : ""}

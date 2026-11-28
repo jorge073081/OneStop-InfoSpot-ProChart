@@ -1511,6 +1511,7 @@ export default function App() {
   const [dataSource, setDataSource] = useState("coinbase");
   const [status, setStatus] = useState("Loading…");
   const [liveState, setLiveState] = useState("Connecting…");
+  const [liveLagMs, setLiveLagMs] = useState(null);
   const [error, setError] = useState("");
   const [alignInfo, setAlignInfo] = useState({ label: "TF —", title: "Multi-TF alignment", tone: "muted" });
   const [watchlist, setWatchlist] = useState(() => {
@@ -2171,6 +2172,7 @@ export default function App() {
       if (isCancelled) return;
       closeWs();
       setLiveState("Connecting…");
+      setLiveLagMs(null);
       const product = toCoinbaseProduct(symbol);
 
       try {
@@ -2215,9 +2217,14 @@ export default function App() {
           const price = parseFloat(msg.price);
           if (!Number.isFinite(price)) return;
           const tradeSize = parseFloat(msg.last_size || 0) || 0;
-          const tradeTime = msg.time
-            ? Math.floor(new Date(msg.time).getTime() / 1000)
+          const exchMs = msg.time ? new Date(msg.time).getTime() : NaN;
+          const tradeTime = Number.isFinite(exchMs)
+            ? Math.floor(exchMs / 1000)
             : Math.floor(Date.now() / 1000);
+          if (Number.isFinite(exchMs)) {
+            const lag = Math.max(0, Date.now() - exchMs);
+            setLiveLagMs(lag);
+          }
           applyCoinbaseTrade(price, tradeSize, tradeTime);
         } catch (_) {}
       };
@@ -2274,6 +2281,10 @@ export default function App() {
             volume: parseFloat(k.v),
           };
           if (!Number.isFinite(liveBar.close)) return;
+          try {
+            const evtMs = k.T || k.E || (liveBar.time * 1000);
+            if (evtMs) setLiveLagMs(Math.max(0, Date.now() - Number(evtMs)));
+          } catch (_) {}
 
           setBars((prevBars) => {
             if (!prevBars.length) return prevBars;
@@ -3536,6 +3547,34 @@ export default function App() {
         </div>
 
 <div className="meta" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div
+            className={
+              "top-live-chip" +
+              (String(liveState).indexOf("LIVE") >= 0 ? " on" : "")
+            }
+            title={
+              liveLagMs != null
+                ? "Feed lag ≈ " +
+                  liveLagMs +
+                  " ms (local clock − exchange event time)."
+                : "Live feed status"
+            }
+          >
+            <span className="top-live-dot" />
+            <span className="top-live-text">
+              {String(liveState).indexOf("LIVE") >= 0
+                ? String(liveState).replace("● ", "")
+                : liveState}
+            </span>
+            {liveLagMs != null && String(liveState).indexOf("LIVE") >= 0 ? (
+              <span className="top-live-lag">
+                {liveLagMs < 1000
+                  ? liveLagMs + " ms"
+                  : (liveLagMs / 1000).toFixed(1) + " s"}
+              </span>
+            ) : null}
+          </div>
+
           <button
             type="button"
             className="interval-btn"
@@ -3944,7 +3983,6 @@ export default function App() {
               trendDraft={trendDraft}
               onTrendDraft={setTrendDraft}
               overlayLevels={chartOverlays}
-              liveLabel={liveState}
             />
           ) : (
             <div className="chart-panel" style={{ display: "grid", placeItems: "center", color: "#8b9bb4" }}>

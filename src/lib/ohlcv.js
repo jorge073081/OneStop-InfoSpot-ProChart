@@ -1,8 +1,82 @@
-/**
- * Free OHLCV via Coinbase Exchange public API (primary) + Binance.US public API (fallback).
- * Supports up to 15 years of paginated historical data on 1d/1w intervals with in-memory caching.
- * No API keys required.
- */
+
+const KEYS_STORAGE = "chart_desk_user_api_keys_v1";
+const PUBLIC_MODE_KEY = "chart_desk_public_mode_v1";
+
+/** Parse slot text: accepts plain key OR: Name_api_key "VALUE" / Name=VALUE */
+export function parseKeyInput(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return { label: "", value: "" };
+  // NAME "VALUE" or NAME_api_key "VALUE"
+  let m = s.match(/^([A-Za-z0-9_\-]+)\s*[=:]\s*["']?([^"']+)["']?\s*$/);
+  if (m) return { label: m[1], value: m[2].trim() };
+  m = s.match(/^([A-Za-z0-9_\-]+)\s+["']([^"']+)["']\s*$/);
+  if (m) return { label: m[1], value: m[2].trim() };
+  // strip surrounding quotes
+  if (
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("'") && s.endsWith("'"))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return { label: "", value: s };
+}
+
+export function getStoredApiKeys() {
+  try {
+    const raw = localStorage.getItem(KEYS_STORAGE);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.slice(0, 4) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+export function saveStoredApiKeys(list) {
+  try {
+    localStorage.setItem(KEYS_STORAGE, JSON.stringify((list || []).slice(0, 4)));
+  } catch (e) {}
+}
+
+export function isPublicModeUnlocked() {
+  try {
+    return localStorage.getItem(PUBLIC_MODE_KEY) === "1";
+  } catch (e) {
+    return false;
+  }
+}
+
+export function setPublicModeUnlocked(on) {
+  try {
+    if (on) localStorage.setItem(PUBLIC_MODE_KEY, "1");
+    else localStorage.removeItem(PUBLIC_MODE_KEY);
+  } catch (e) {}
+}
+
+function keyFor(provider) {
+  const keys = getStoredApiKeys();
+  const hit = keys.find(function (k) {
+    return k && k.provider === provider && k.value && String(k.value).trim();
+  });
+  if (!hit) return "";
+  const parsed = parseKeyInput(hit.value);
+  return parsed.value || String(hit.value).trim();
+}
+
+export function hasAnyUserApiKey() {
+  return ["coinbase", "twelvedata", "coingecko", "custom", "binance"].some(
+    function (p) {
+      return !!keyFor(p);
+    }
+  );
+}
+
+export function activeKeyProviders() {
+  return ["twelvedata", "coinbase", "binance", "coingecko", "custom"].filter(
+    function (p) {
+      return !!keyFor(p);
+    }
+  );
+}
 
 const COINBASE = "https://api.exchange.coinbase.com";
 const BINANCE_US = "https://api.binance.us/api/v3/klines";
@@ -16,191 +90,323 @@ const CB_GRANULARITY = {
   "1d": 86400,
 };
 
-const HISTORY_CACHE = new Map();
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const FIFTEEN_YEARS_SEC = 15 * 365.25 * 86400;
+const INTERVAL_SEC = {
+  "1m": 60,
+  "5m": 300,
+  "15m": 900,
+  "1h": 3600,
+  "4h": 14400,
+  "1d": 86400,
+  "1w": 604800,
+};
+
+/** Sort, dedupe, fix OHLC, optionally fill missing buckets so the chart is continuous. */
+export function normalizeBars(bars, interval) {
+  if (!bars || !bars.length) return [];
+  const byT = new Map();
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (!b || !Number.isFinite(b.time)) continue;
+    const open = Number(b.open);
+    const high = Number(b.high);
+    const low = Number(b.low);
+    const close = Number(b.close);
+    if (![open, high, low, close].every(Number.isFinite)) continue;
+    const hi = Math.max(high, open, close);
+    const lo = Math.min(low, open, close);
+    const time = Math.floor(Number(b.time));
+    // keep last write for duplicate timestamps
+    byT.set(time, {
+      time: time,
+      open: open,
+      high: hi,
+      low: lo,
+      close: close,
+      volume: Number(b.volume) || 0,
+    });
+  }
+  const times = Array.from(byT.keys()).sort(function (a, b) {
+    return a - b;
+  });
+  if (!times.length) return [];
+
+  const step = INTERVAL_SEC[interval] || 0;
+  const out = [];
+  for (let i = 0; i < times.length; i++) {
+    const t = times[i];
+    const bar = byT.get(t);
+    if (step > 0 && out.length) {
+      const prev = out[out.length - 1];
+      let cursor = prev.time + step;
+      // Cap fill so a bad timestamp cannot explode memory
+      let guard = 0;
+      while (cursor < t && guard < 5000) {
+        out.push({
+          time: cursor,
+          open: prev.close,
+          high: prev.close,
+          low: prev.close,
+          close: prev.close,
+          volume: 0,
+        });
+        cursor += step;
+        guard++;
+      }
+    }
+    out.push(bar);
+  }
+  return out;
+}
+
+function barDensity(bars, interval) {
+  if (!bars || bars.length < 5) return 0;
+  const step = INTERVAL_SEC[interval] || 0;
+  if (!step) return 1;
+  const span = bars[bars.length - 1].time - bars[0].time;
+  if (span <= 0) return 1;
+  const expected = span / step + 1;
+  return bars.length / expected;
+}
+
 
 export function toCoinbaseProduct(symbol) {
   const s = symbol.toUpperCase().trim();
   if (s.includes("-")) return s;
-  if (s.endsWith("USDT")) return `${s.slice(0, -4)}-USD`;
-  if (s.endsWith("USD")) return `${s.slice(0, -3)}-USD`;
-  return `${s}-USD`;
+  if (s.endsWith("USDT")) return s.slice(0, -4) + "-USD";
+  if (s.endsWith("USD")) return s.slice(0, -3) + "-USD";
+  return s + "-USD";
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function fetchCoinbaseChunk(product, granularity, startSec = null, endSec = null) {
-  const url = new URL(`${COINBASE}/products/${product}/candles`);
-  url.searchParams.set("granularity", String(granularity));
-  if (startSec != null && endSec != null) {
-    url.searchParams.set("start", new Date(startSec * 1000).toISOString());
-    url.searchParams.set("end", new Date(endSec * 1000).toISOString());
-  }
-
-  const res = await fetch(url.toString());
-  if (!res.ok) throw new Error(`Coinbase ${res.status}`);
-
-  const raw = await res.json();
-  if (!Array.isArray(raw)) throw new Error("Invalid Coinbase response");
-
-  return raw
-    .map((k) => ({
-      time: Number(k[0]),
-      low: parseFloat(k[1]),
-      high: parseFloat(k[2]),
-      open: parseFloat(k[3]),
-      close: parseFloat(k[4]),
-      volume: parseFloat(k[5]),
-    }))
-    .sort((a, b) => a.time - b.time);
-}
-
-async function fetchCoinbaseOHLCV(symbol, interval, limit = 500) {
+async function fetchCoinbaseOHLCV(symbol, interval, limit = 300) {
   if (interval === "4h" || interval === "1w") {
     throw new Error("Use Binance.US for 4h/1w");
   }
   const granularity = CB_GRANULARITY[interval];
-  if (!granularity) throw new Error("Unsupported Coinbase interval");
-
+  if (!granularity) throw new Error("Unsupported interval");
   const product = toCoinbaseProduct(symbol);
-
-  // For Daily (1d), paginate backward up to 15 years (~19 requests of 300 days)
-  if (interval === "1d") {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const targetStartSec = Math.floor(nowSec - FIFTEEN_YEARS_SEC);
-    const chunkSpanSec = 300 * granularity;
-    const byTime = new Map();
-
-    let cursorEnd = nowSec;
-    let emptyStreak = 0;
-
-    for (let page = 0; page < 20 && cursorEnd > targetStartSec; page++) {
-      const cursorStart = Math.max(targetStartSec, cursorEnd - chunkSpanSec);
-      let chunk = [];
-      try {
-        chunk = await fetchCoinbaseChunk(product, granularity, cursorStart, cursorEnd);
-      } catch (err) {
-        if (page === 0) throw err;
-        break;
-      }
-
-      if (!chunk.length) {
-        emptyStreak++;
-        if (emptyStreak >= 2) break;
-      } else {
-        emptyStreak = 0;
-        for (const bar of chunk) {
-          byTime.set(bar.time, bar);
-        }
-      }
-
-      cursorEnd = cursorStart - granularity;
-      if (cursorEnd > targetStartSec) {
-        await sleep(110); // stay well under Coinbase public rate limits
-      }
-    }
-
-    const bars = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
-    if (!bars.length) throw new Error("Empty Coinbase response");
-    return bars;
-  }
-
-  // Intraday intervals: fetch up to 2 chunks (600 bars) quickly
-  const latest = await fetchCoinbaseChunk(product, granularity);
-  if (!latest.length) throw new Error("Empty Coinbase response");
-
-  if (limit > 300 && latest.length >= 290) {
-    const olderEnd = latest[0].time - granularity;
-    const olderStart = olderEnd - 300 * granularity;
-    try {
-      const older = await fetchCoinbaseChunk(product, granularity, olderStart, olderEnd);
-      const merged = new Map();
-      for (const b of [...older, ...latest]) merged.set(b.time, b);
-      return Array.from(merged.values()).sort((a, b) => a.time - b.time);
-    } catch {
-      return latest;
-    }
-  }
-
-  return latest;
+  const url = COINBASE + "/products/" + product + "/candles?granularity=" + granularity;
+  const headers = { Accept: "application/json" };
+  const cbKey = keyFor("coinbase");
+  if (cbKey) headers["CB-ACCESS-KEY"] = cbKey;
+  const res = await fetch(url, { headers: headers });
+  if (!res.ok) throw new Error("Coinbase " + res.status);
+  const raw = await res.json();
+  if (!Array.isArray(raw) || !raw.length) throw new Error("Empty Coinbase response");
+  return raw
+    .slice(0, limit)
+    .reverse()
+    .map(function (k) {
+      return {
+        time: Number(k[0]),
+        low: parseFloat(k[1]),
+        high: parseFloat(k[2]),
+        open: parseFloat(k[3]),
+        close: parseFloat(k[4]),
+        volume: parseFloat(k[5]),
+      };
+    });
 }
 
-async function fetchBinanceChunk(symbol, interval, limit = 1000, endTimeMs = null) {
+async function fetchBinanceOHLCV(symbol, interval, limit) {
   const url = new URL(BINANCE_US);
   url.searchParams.set("symbol", symbol);
   url.searchParams.set("interval", interval);
-  url.searchParams.set("limit", String(Math.min(1000, Math.max(50, limit))));
-  if (endTimeMs != null) {
-    url.searchParams.set("endTime", String(endTimeMs));
-  }
-
-  const res = await fetch(url.toString());
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(
-      `Binance.US ${res.status}: ${text || res.statusText}. Check symbol (e.g. BTCUSDT, XRPUSDT).`
-    );
-  }
+  url.searchParams.set("limit", String(Math.min(1000, Math.max(50, limit || 500))));
+  const headers = { Accept: "application/json" };
+  const bnKey = keyFor("binance");
+  if (bnKey) headers["X-MBX-APIKEY"] = bnKey;
+  const res = await fetch(url.toString(), { headers: headers });
+  if (!res.ok) throw new Error("Binance.US " + res.status);
   const raw = await res.json();
-  return raw.map((k) => ({
-    time: Math.floor(k[0] / 1000),
-    open: parseFloat(k[1]),
-    high: parseFloat(k[2]),
-    low: parseFloat(k[3]),
-    close: parseFloat(k[4]),
-    volume: parseFloat(k[5]),
-  }));
+  return raw.map(function (k) {
+    return {
+      time: Math.floor(k[0] / 1000),
+      open: parseFloat(k[1]),
+      high: parseFloat(k[2]),
+      low: parseFloat(k[3]),
+      close: parseFloat(k[4]),
+      volume: parseFloat(k[5]),
+    };
+  });
 }
 
-async function fetchBinanceOHLCV(symbol, interval = "1d", limit = 500) {
-  // For 1d or 1w, paginate backward up to 15 years
-  if (interval === "1d" || interval === "1w") {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const targetStartSec = Math.floor(nowSec - FIFTEEN_YEARS_SEC);
-    const byTime = new Map();
-    let endTimeMs = null;
 
-    for (let page = 0; page < 8; page++) {
-      const chunk = await fetchBinanceChunk(symbol, interval, 1000, endTimeMs);
-      if (!chunk.length) break;
+// —— Traffic hardening: shared cache + in-flight dedupe (per browser tab) ——
+const OHLCV_TTL_MS = 20 * 1000;
+const ohlcvCache = new Map(); // key -> { at, value }
+const ohlcvInflight = new Map(); // key -> Promise
 
-      for (const bar of chunk) {
-        byTime.set(bar.time, bar);
-      }
-
-      const oldestSec = chunk[0].time;
-      if (oldestSec <= targetStartSec || chunk.length < 1000) break;
-      endTimeMs = oldestSec * 1000 - 1;
-      await sleep(100);
-    }
-
-    const bars = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
-    if (!bars.length) throw new Error("Empty Binance.US response");
-    return bars;
-  }
-
-  return fetchBinanceChunk(symbol, interval, limit);
+function ohlcvKey(symbol, interval, limit) {
+  return String(symbol || "").toUpperCase() + "|" + String(interval || "") + "|" + String(limit || 500);
 }
 
-export async function fetchOHLCV(symbol, interval = "1d", limit = 500) {
-  const cacheKey = `${symbol.toUpperCase()}_${interval}`;
-  const cached = HISTORY_CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-    return { bars: cached.bars, source: cached.source };
+async function fetchViaProxy(symbol, interval, limit) {
+  const q = new URLSearchParams({
+    symbol: String(symbol || "BTCUSDT"),
+    interval: String(interval || "1d"),
+    limit: String(limit || 500),
+  });
+  const res = await fetch("/api/ohlcv?" + q.toString());
+  if (!res.ok) throw new Error("proxy " + res.status);
+  const data = await res.json();
+  if (!data || !Array.isArray(data.bars) || !data.bars.length) {
+    throw new Error("proxy empty");
   }
+  return {
+    bars: data.bars,
+    source: (data.source || "proxy") + "+edge",
+  };
+}
 
-  let result;
+async function fetchDirectBest(symbol, interval, limit) {
+  const iv = interval || "1d";
+  const lim = limit || 500;
+  let cb = null;
+  let bn = null;
   try {
-    const bars = await fetchCoinbaseOHLCV(symbol, interval, limit);
-    result = { bars, source: "coinbase" };
-  } catch {
-    const bars = await fetchBinanceOHLCV(symbol, interval, limit);
-    result = { bars, source: "binance" };
+    cb = await fetchCoinbaseOHLCV(symbol, iv, Math.min(300, lim));
+  } catch (_) {}
+  try {
+    bn = await fetchBinanceOHLCV(symbol, iv, lim);
+  } catch (_) {}
+
+  const cbN = cb ? normalizeBars(cb, iv) : [];
+  const bnN = bn ? normalizeBars(bn, iv) : [];
+
+  // Prefer denser continuous series (Binance usually fills empty buckets better on alts)
+  const dCb = barDensity(cbN, iv);
+  const dBn = barDensity(bnN, iv);
+
+  if (bnN.length >= 30 && (dBn >= dCb || cbN.length < 30)) {
+    return { bars: bnN, source: "binance" };
+  }
+  if (cbN.length >= 10) {
+    return { bars: cbN, source: "coinbase" };
+  }
+  if (bnN.length) return { bars: bnN, source: "binance" };
+  if (cbN.length) return { bars: cbN, source: "coinbase" };
+  throw new Error("No OHLCV data");
+}
+
+
+const TD_INTERVAL = {
+  "1m": "1min",
+  "5m": "5min",
+  "15m": "15min",
+  "1h": "1h",
+  "4h": "4h",
+  "1d": "1day",
+  "1w": "1week",
+};
+
+function toTwelveSymbol(symbol) {
+  let s = String(symbol || "BTCUSDT").toUpperCase().replace(/\s+/g, "");
+  if (s.endsWith("USDT")) return s.slice(0, -4) + "/USD";
+  if (s.endsWith("-USD")) return s.replace("-USD", "/USD");
+  if (s.endsWith("USD") && !s.includes("/")) return s.slice(0, -3) + "/USD";
+  if (s.includes("/")) return s;
+  return s + "/USD";
+}
+
+async function fetchTwelveDataOHLCV(symbol, interval, limit) {
+  const apiKey = keyFor("twelvedata");
+  if (!apiKey) throw new Error("No Twelve Data key");
+  const iv = TD_INTERVAL[interval] || "15min";
+  const sym = toTwelveSymbol(symbol);
+  const url = new URL("https://api.twelvedata.com/time_series");
+  url.searchParams.set("symbol", sym);
+  url.searchParams.set("interval", iv);
+  url.searchParams.set("outputsize", String(Math.min(5000, Math.max(50, limit || 500))));
+  url.searchParams.set("apikey", apiKey);
+  url.searchParams.set("format", "JSON");
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error("Twelve Data " + res.status);
+  const data = await res.json();
+  if (data.status === "error" || data.code) {
+    throw new Error(data.message || "Twelve Data error");
+  }
+  const values = data.values || [];
+  // Twelve Data returns newest first
+  const bars = values
+    .slice()
+    .reverse()
+    .map(function (row) {
+      const t = Math.floor(new Date(row.datetime.replace(" ", "T") + "Z").getTime() / 1000);
+      return {
+        time: t,
+        open: parseFloat(row.open),
+        high: parseFloat(row.high),
+        low: parseFloat(row.low),
+        close: parseFloat(row.close),
+        volume: parseFloat(row.volume) || 0,
+      };
+    })
+    .filter(function (b) {
+      return Number.isFinite(b.time) && Number.isFinite(b.close);
+    });
+  if (!bars.length) throw new Error("Twelve Data empty");
+  return bars;
+}
+
+async function fetchOHLCVUncached(symbol, interval, limit) {
+  const iv = interval || "1d";
+  const lim = limit || 500;
+  const preferKeys = hasAnyUserApiKey();
+  const publicOk = isPublicModeUnlocked();
+
+  // 1) Twelve Data when key present (paid/user feed — preferred over free sockets for history)
+  if (keyFor("twelvedata")) {
+    try {
+      const bars = await fetchTwelveDataOHLCV(symbol, iv, lim);
+      return { bars: bars, source: "twelvedata" };
+    } catch (e) {
+      if (!publicOk && !keyFor("coinbase") && !keyFor("binance")) throw e;
+    }
   }
 
-  HISTORY_CACHE.set(cacheKey, { ...result, ts: Date.now() });
-  return result;
+  // 2) Without public-mode login, do not hit free Coinbase/Binance unless user has exchange keys
+  if (!publicOk && !keyFor("coinbase") && !keyFor("binance") && !keyFor("twelvedata")) {
+    throw new Error("Login for public feeds or add an API key (Twelve Data / Coinbase / Binance)");
+  }
+
+  // 3) Free public path (or exchange keys as headers) — existing Coinbase then Binance
+  try {
+    return await fetchViaProxy(symbol, iv, lim);
+  } catch (_) {}
+  try {
+    const bars = await fetchCoinbaseOHLCV(symbol, iv, Math.min(300, lim));
+    return { bars: bars, source: "coinbase" };
+  } catch (e) {
+    const bars = await fetchBinanceOHLCV(symbol, iv, lim);
+    return { bars: bars, source: "binance" };
+  }
+}
+
+export async function fetchOHLCV(symbol, interval, limit) {
+  const key = ohlcvKey(symbol, interval, limit);
+  const now = Date.now();
+  const hit = ohlcvCache.get(key);
+  if (hit && now - hit.at < OHLCV_TTL_MS) {
+    return hit.value;
+  }
+  if (ohlcvInflight.has(key)) {
+    return ohlcvInflight.get(key);
+  }
+  const p = fetchOHLCVUncached(symbol, interval, limit)
+    .then(function (value) {
+      ohlcvCache.set(key, { at: Date.now(), value: value });
+      // bound cache size
+      if (ohlcvCache.size > 80) {
+        const first = ohlcvCache.keys().next().value;
+        ohlcvCache.delete(first);
+      }
+      return value;
+    })
+    .finally(function () {
+      ohlcvInflight.delete(key);
+    });
+  ohlcvInflight.set(key, p);
+  return p;
 }
 
 export function sma(bars, period) {
@@ -209,17 +415,15 @@ export function sma(bars, period) {
   for (let i = 0; i < bars.length; i++) {
     sum += bars[i].close;
     if (i >= period) sum -= bars[i - period].close;
-    if (i >= period - 1) {
-      out.push({ time: bars[i].time, value: sum / period });
-    }
+    if (i >= period - 1) out.push({ time: bars[i].time, value: sum / period });
   }
   return out;
 }
 
 export function ema(bars, period) {
-  if (!bars?.length) return [];
-  const k = 2 / (period + 1);
   const out = [];
+  if (!bars.length) return out;
+  const k = 2 / (period + 1);
   let prev = bars[0].close;
   for (let i = 0; i < bars.length; i++) {
     const v = i === 0 ? bars[0].close : bars[i].close * k + prev * (1 - k);
@@ -229,54 +433,9 @@ export function ema(bars, period) {
   return out;
 }
 
-export function bollinger(bars, period = 20, mult = 2) {
-  const mid = [];
-  const upper = [];
-  const lower = [];
-  for (let i = 0; i < bars.length; i++) {
-    if (i < period - 1) continue;
-    const slice = bars.slice(i - period + 1, i + 1).map((b) => b.close);
-    const mean = slice.reduce((a, b) => a + b, 0) / period;
-    const variance = slice.reduce((a, b) => a + (b - mean) ** 2, 0) / period;
-    const sd = Math.sqrt(variance);
-    mid.push({ time: bars[i].time, value: mean });
-    upper.push({ time: bars[i].time, value: mean + mult * sd });
-    lower.push({ time: bars[i].time, value: mean - mult * sd });
-  }
-  return { mid, upper, lower };
-}
-
-export function macd(bars, fast = 12, slow = 26, signal = 9) {
-  if (!bars?.length) return { macdLine: [], signalLine: [], hist: [] };
-  const emaFast = ema(bars, fast);
-  const emaSlow = ema(bars, slow);
-  const slowMap = new Map(emaSlow.map((p) => [p.time, p.value]));
-  const macdLine = [];
-  for (const p of emaFast) {
-    if (!slowMap.has(p.time)) continue;
-    macdLine.push({ time: p.time, value: p.value - slowMap.get(p.time) });
-  }
-  if (macdLine.length < signal) return { macdLine, signalLine: [], hist: [] };
-  const k = 2 / (signal + 1);
-  const signalLine = [];
-  let prev = macdLine[0].value;
-  for (let i = 0; i < macdLine.length; i++) {
-    const v = i === 0 ? macdLine[0].value : macdLine[i].value * k + prev * (1 - k);
-    prev = v;
-    if (i >= signal - 1) signalLine.push({ time: macdLine[i].time, value: v });
-  }
-  const sigMap = new Map(signalLine.map((p) => [p.time, p.value]));
-  const hist = [];
-  for (const p of macdLine) {
-    if (!sigMap.has(p.time)) continue;
-    hist.push({ time: p.time, value: p.value - sigMap.get(p.time) });
-  }
-  return { macdLine, signalLine, hist };
-}
-
-export function rsi(bars, period = 14) {
-  if (bars.length < period + 1) return [];
+export function rsi(bars, period) {
   const out = [];
+  if (bars.length < period + 1) return out;
   let gains = 0;
   let losses = 0;
   for (let i = 1; i <= period; i++) {
@@ -286,49 +445,124 @@ export function rsi(bars, period = 14) {
   }
   let avgGain = gains / period;
   let avgLoss = losses / period;
-  const push = (i) => {
-    const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
-    const val = avgLoss === 0 ? 100 : 100 - 100 / (1 + rs);
-    out.push({ time: bars[i].time, value: val });
-  };
-  push(period);
+  out.push({
+    time: bars[period].time,
+    value: avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss),
+  });
   for (let i = period + 1; i < bars.length; i++) {
     const d = bars[i].close - bars[i - 1].close;
     const gain = d > 0 ? d : 0;
     const loss = d < 0 ? -d : 0;
     avgGain = (avgGain * (period - 1) + gain) / period;
     avgLoss = (avgLoss * (period - 1) + loss) / period;
-    push(i);
+    out.push({
+      time: bars[i].time,
+      value: avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss),
+    });
   }
   return out;
 }
 
-export function stoch(bars, kPeriod = 14, dPeriod = 3) {
-  if (!bars?.length || bars.length < kPeriod) return { k: [], d: [] };
-  const k = [];
+export function bollinger(bars, period, mult) {
+  period = period || 20;
+  mult = mult || 2;
+  const mid = [];
+  const upper = [];
+  const lower = [];
   for (let i = 0; i < bars.length; i++) {
-    if (i < kPeriod - 1) continue;
-    const slice = bars.slice(i - kPeriod + 1, i + 1);
-    const hh = Math.max(...slice.map((b) => b.high));
-    const ll = Math.min(...slice.map((b) => b.low));
-    const den = hh - ll;
-    const val = den === 0 ? 50 : ((bars[i].close - ll) / den) * 100;
-    k.push({ time: bars[i].time, value: val });
-  }
-  const d = [];
-  let sum = 0;
-  for (let i = 0; i < k.length; i++) {
-    sum += k[i].value;
-    if (i >= dPeriod) sum -= k[i - dPeriod].value;
-    if (i >= dPeriod - 1) {
-      d.push({ time: k[i].time, value: sum / dPeriod });
+    if (i < period - 1) continue;
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += bars[j].close;
+    const mean = sum / period;
+    let varSum = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const d = bars[j].close - mean;
+      varSum += d * d;
     }
+    const std = Math.sqrt(varSum / period);
+    mid.push({ time: bars[i].time, value: mean });
+    upper.push({ time: bars[i].time, value: mean + mult * std });
+    lower.push({ time: bars[i].time, value: mean - mult * std });
   }
-  return { k, d };
+  return { mid: mid, upper: upper, lower: lower };
 }
 
-export function atr(bars, period = 14) {
-  if (!bars?.length || bars.length < 2) return [];
+export function macd(bars, fast, slow, signal) {
+  fast = fast || 12;
+  slow = slow || 26;
+  signal = signal || 9;
+  const ef = ema(bars, fast);
+  const es = ema(bars, slow);
+  const byTime = {};
+  for (let i = 0; i < ef.length; i++) byTime[ef[i].time] = { f: ef[i].value };
+  for (let i = 0; i < es.length; i++) {
+    if (byTime[es[i].time]) byTime[es[i].time].s = es[i].value;
+  }
+  const macdLine = [];
+  const times = Object.keys(byTime)
+    .map(Number)
+    .sort(function (a, b) {
+      return a - b;
+    });
+  for (let i = 0; i < times.length; i++) {
+    const t = times[i];
+    if (byTime[t].f != null && byTime[t].s != null) {
+      macdLine.push({ time: t, value: byTime[t].f - byTime[t].s });
+    }
+  }
+  const sig = ema(
+    macdLine.map(function (p) {
+      return { time: p.time, close: p.value };
+    }),
+    signal
+  );
+  const hist = [];
+  const sigMap = {};
+  for (let i = 0; i < sig.length; i++) sigMap[sig[i].time] = sig[i].value;
+  for (let i = 0; i < macdLine.length; i++) {
+    const t = macdLine[i].time;
+    if (sigMap[t] != null) {
+      hist.push({
+        time: t,
+        value: macdLine[i].value - sigMap[t],
+        color: macdLine[i].value - sigMap[t] >= 0 ? "#26a69a" : "#ef5350",
+      });
+    }
+  }
+  return { macdLine: macdLine, signal: sig, hist: hist };
+}
+
+
+export function stoch(bars, kPeriod, dPeriod) {
+  kPeriod = kPeriod || 14;
+  dPeriod = dPeriod || 3;
+  const kLine = [];
+  for (let i = 0; i < bars.length; i++) {
+    if (i < kPeriod - 1) continue;
+    let hi = bars[i - kPeriod + 1].high;
+    let lo = bars[i - kPeriod + 1].low;
+    for (let j = i - kPeriod + 2; j <= i; j++) {
+      if (bars[j].high > hi) hi = bars[j].high;
+      if (bars[j].low < lo) lo = bars[j].low;
+    }
+    const range = hi - lo;
+    const k = range === 0 ? 50 : ((bars[i].close - lo) / range) * 100;
+    kLine.push({ time: bars[i].time, value: k });
+  }
+  const dLine = [];
+  for (let i = 0; i < kLine.length; i++) {
+    if (i < dPeriod - 1) continue;
+    let s = 0;
+    for (let j = i - dPeriod + 1; j <= i; j++) s += kLine[j].value;
+    dLine.push({ time: kLine[i].time, value: s / dPeriod });
+  }
+  return { k: kLine, d: dLine };
+}
+
+export function atr(bars, period) {
+  period = period || 14;
+  const out = [];
+  if (!bars || bars.length < 2) return out;
   const trs = [];
   for (let i = 0; i < bars.length; i++) {
     if (i === 0) {
@@ -342,7 +576,6 @@ export function atr(bars, period = 14) {
     );
     trs.push(tr);
   }
-  const out = [];
   let sum = 0;
   for (let i = 0; i < trs.length; i++) {
     sum += trs[i];
@@ -354,18 +587,26 @@ export function atr(bars, period = 14) {
   return out;
 }
 
-/** Cumulative VWAP from start of loaded bars (approx session VWAP on lower TFs). */
 export function vwap(bars) {
-  if (!bars?.length) return [];
   const out = [];
+  if (!bars || !bars.length) return out;
   let cumPV = 0;
   let cumV = 0;
+  let dayKey = null;
   for (let i = 0; i < bars.length; i++) {
-    const typ = (bars[i].high + bars[i].low + bars[i].close) / 3;
-    const vol = bars[i].volume || 0;
-    cumPV += typ * vol;
+    const b = bars[i];
+    const key = new Date(b.time * 1000).toISOString().slice(0, 10);
+    if (key !== dayKey) {
+      dayKey = key;
+      cumPV = 0;
+      cumV = 0;
+    }
+    const typical = (b.high + b.low + b.close) / 3;
+    const vol = b.volume || 0;
+    cumPV += typical * vol;
     cumV += vol;
-    if (cumV > 0) out.push({ time: bars[i].time, value: cumPV / cumV });
+    const val = cumV > 0 ? cumPV / cumV : typical;
+    out.push({ time: b.time, value: val });
   }
   return out;
 }

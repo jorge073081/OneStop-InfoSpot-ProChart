@@ -593,98 +593,51 @@ function cgFetchHeaders() {
 
 /** Free market context: Binance.US 24h + CoinGecko mcap when available. Fail soft. */
 async function fetchMarketContext(symbol) {
-  const base = baseAsset(symbol);
-  const futuresSym = base.endsWith("USDT") ? base : base + "USDT";
-  const out = {
-    base: base,
-    price: null,
-    change24h: null,
-    volume24h: null,
-    high24h: null,
-    low24h: null,
-    marketCap: null,
-    rank: null,
-    cgName: null,
-    source: [],
-    notes: [],
-  };
-
-  // Exchange 24h (accurate, free)
+  // Prefer server enrich route (Vercel secrets: CoinGecko, Twelve Data, FRED)
   try {
     const res = await fetch(
-      "https://api.binance.us/api/v3/ticker/24hr?symbol=" +
-        encodeURIComponent(futuresSym)
+      "/api/enrich?symbol=" + encodeURIComponent(symbol || "BTCUSDT")
     );
     if (res.ok) {
-      const t = await res.json();
-      out.price = parseFloat(t.lastPrice);
-      out.change24h = parseFloat(t.priceChangePercent);
-      out.volume24h = parseFloat(t.quoteVolume); // USDT volume
-      out.high24h = parseFloat(t.highPrice);
-      out.low24h = parseFloat(t.lowPrice);
-      out.source.push("Binance.US 24h");
-    } else {
-      out.notes.push("Binance.US ticker " + res.status);
-    }
-  } catch (e) {
-    out.notes.push("Binance.US unavailable");
-  }
-
-  // CoinGecko — mcap / rank (public, rate-limited; may fail CORS or 429)
-  try {
-    const q = await fetch(
-      "https://api.coingecko.com/api/v3/search?query=" + encodeURIComponent(base)
-    );
-    if (q.ok) {
-      const sj = await q.json();
-      const coins = (sj && sj.coins) || [];
-      const hit =
-        coins.find(function (c) {
-          return String(c.symbol || "").toUpperCase() === base;
-        }) || coins[0];
-      if (hit && hit.id) {
-        out.cgName = hit.name || null;
-        const m = await fetch(
-          "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=" +
-            encodeURIComponent(hit.id) +
-            "&sparkline=false"
-        );
-        if (m.ok) {
-          const arr = await m.json();
-          const row = arr && arr[0];
-          if (row) {
-            if (out.price == null && row.current_price != null)
-              out.price = row.current_price;
-            if (out.change24h == null && row.price_change_percentage_24h != null)
-              out.change24h = row.price_change_percentage_24h;
-            out.marketCap = row.market_cap != null ? row.market_cap : null;
-            out.rank = row.market_cap_rank != null ? row.market_cap_rank : null;
-            if (row.total_volume != null && out.volume24h == null)
-              out.volume24h = row.total_volume;
-            out.source.push("CoinGecko");
-          }
-        } else {
-          out.notes.push("CoinGecko markets " + m.status);
-        }
+      const en = await res.json();
+      const out = {
+        base: en.base,
+        price: (en.coingecko && en.coingecko.price) || (en.twelvedata && en.twelvedata.price) || null,
+        change24h: en.coingecko && en.coingecko.change24h,
+        change7d: en.coingecko && en.coingecko.change7d,
+        volume24h: en.coingecko && en.coingecko.volume24h,
+        marketCap: en.coingecko && en.coingecko.marketCap,
+        rank: en.coingecko && en.coingecko.rank,
+        cgName: en.coingecko && en.coingecko.cgName,
+        macro: en.macro || {},
+        analysisHints: en.analysisHints || [],
+        keysConfigured: en.keysConfigured || {},
+        source: [],
+        notes: en.notes || [],
+        liquidity: null,
+      };
+      if (en.keysConfigured) {
+        if (en.keysConfigured.coingecko) out.source.push("CoinGecko(key)");
+        if (en.keysConfigured.twelvedata) out.source.push("TwelveData(key)");
+        if (en.keysConfigured.fred) out.source.push("FRED(key)");
       }
-    } else {
-      out.notes.push("CoinGecko search " + q.status);
+      if (out.volume24h != null && out.marketCap != null && out.marketCap > 0) {
+        const ratio = out.volume24h / out.marketCap;
+        if (ratio < 0.01) out.liquidity = "Thin relative volume";
+        else if (ratio > 0.15) out.liquidity = "Heavy relative volume";
+        else out.liquidity = "Normal relative volume";
+      }
+      return out;
     }
-  } catch (e) {
-    out.notes.push("CoinGecko unavailable (CORS/rate limit)");
-  }
-
-  // Honest liquidity band from 24h quote volume when present
-  if (out.volume24h != null && Number.isFinite(out.volume24h)) {
-    if (out.volume24h >= 5e8) out.liquidity = "High liquidity (24h)";
-    else if (out.volume24h >= 5e7) out.liquidity = "Medium liquidity (24h)";
-    else if (out.volume24h >= 5e6) out.liquidity = "Lower liquidity (24h)";
-    else out.liquidity = "Thin liquidity (24h)";
-  } else {
-    out.liquidity = null;
-  }
-
-  return out;
+  } catch (_) {}
+  // Fallback: public CoinGecko-less soft context
+  return {
+    base: String(symbol || "").replace(/USDT|USD|-/g, "") || "BTC",
+    source: [],
+    notes: ["Enrich API unavailable — using chart-only context"],
+    analysisHints: [],
+    macro: {},
+  };
 }
 
 function formatUsd(n) {

@@ -46,11 +46,11 @@ async function fredSeries(seriesId, apiKey) {
 
 async function coinGeckoContext(base, apiKey) {
   const headers = { Accept: "application/json" };
-  // Demo vs Pro: try both header styles; also allow query param for demo
-  if (apiKey) {
-    headers["x-cg-demo-api-key"] = apiKey;
-    headers["x-cg-pro-api-key"] = apiKey;
+  const cleanKey = String(apiKey || "").trim();
+  if (cleanKey) {
+    headers["x-cg-demo-api-key"] = cleanKey;
   }
+
   const searchUrl =
     "https://api.coingecko.com/api/v3/search?query=" + encodeURIComponent(base);
   const q = await fetch(searchUrl, { headers: headers });
@@ -129,10 +129,10 @@ export default async function handler(request) {
   const symbol = url.searchParams.get("symbol") || "BTCUSDT";
   const base = baseAsset(symbol);
 
-  // Server-only secrets (set in Vercel → Settings → Environment Variables)
-  const CG = process.env.COINGECKO_API_KEY || process.env.CG_API_KEY || "";
-  const TD = process.env.TWELVE_DATA_API_KEY || process.env.TWELVEDATA_API_KEY || "";
-  const FRED = process.env.FRED_API_KEY || "";
+  // Server-only secrets (set in Vercel -> Settings -> Environment Variables)
+  const CG = (process.env.COINGECKO_API_KEY || process.env.CG_API_KEY || "").trim();
+  const TD = (process.env.TWELVE_DATA_API_KEY || process.env.TWELVEDATA_API_KEY || "").trim();
+  const FRED = (process.env.FRED_API_KEY || "").trim();
 
   const out = {
     base: base,

@@ -756,17 +756,20 @@ function analyzeChart(bars, symbol) {
   }
   const macdLine = emaLast(12) - emaLast(26);
   // prior macd rough
-  const closesPrior = closes.slice(0, -3);
-  let e12 = closesPrior[0];
-  let e26 = closesPrior[0];
-  const k12 = 2 / 13;
-  const k26 = 2 / 27;
-  for (let i = 1; i < closesPrior.length; i++) {
-    e12 = closesPrior[i] * k12 + e12 * (1 - k12);
-    e26 = closesPrior[i] * k26 + e26 * (1 - k26);
+  const closesPrior = closes.slice(0, Math.max(1, n - 3));
+  let macdRising = false;
+  if (closesPrior.length >= 5) {
+    let e12 = closesPrior[0];
+    let e26 = closesPrior[0];
+    const k12 = 2 / 13;
+    const k26 = 2 / 27;
+    for (let i = 1; i < closesPrior.length; i++) {
+      e12 = closesPrior[i] * k12 + e12 * (1 - k12);
+      e26 = closesPrior[i] * k26 + e26 * (1 - k26);
+    }
+    const macdPrior = e12 - e26;
+    macdRising = macdLine > macdPrior;
   }
-  const macdPrior = e12 - e26;
-  const macdRising = macdLine > macdPrior;
 
   const factors = [];
   let score = 0; // -10..+10
@@ -3368,22 +3371,6 @@ export default function App() {
     }
   }, [showSessions, bars, interval]);
 
-  const chartAnalysis = useMemo(() => {
-    if (!showAnalysis) return null;
-    try {
-      return analyzeChart(chartBars, symbol);
-    } catch (_) {
-      return {
-        bias: "Error",
-        tone: "muted",
-        score: 0,
-        summary: "Analysis failed on this dataset.",
-        factors: [],
-      };
-    }
-  }, [showAnalysis, bars, symbol]);
-
-
   // Keep a full copy for offline replay (freeze while replaying)
   useEffect(() => {
     if (replayOn) return;
@@ -3397,6 +3384,33 @@ export default function App() {
     const idx = Math.max(30, Math.min(replayIndex, full.length));
     return full.slice(0, idx);
   }, [bars, replayOn, replayIndex]);
+
+  const chartAnalysis = useMemo(() => {
+    if (!showAnalysis) return null;
+    const series = chartBars && chartBars.length ? chartBars : bars;
+    if (!series || series.length < 5) {
+      return {
+        bias: "Waiting",
+        tone: "muted",
+        score: 0,
+        summary: "Need more candles loaded before analysis can run.",
+        factors: [],
+      };
+    }
+    try {
+      return analyzeChart(series, symbol);
+    } catch (err) {
+      return {
+        bias: "Error",
+        tone: "muted",
+        score: 0,
+        summary:
+          "Analysis failed on this dataset" +
+          (err && err.message ? ": " + err.message : "."),
+        factors: [],
+      };
+    }
+  }, [showAnalysis, chartBars, bars, symbol]);
 
 
   const spotSetup = useMemo(() => {

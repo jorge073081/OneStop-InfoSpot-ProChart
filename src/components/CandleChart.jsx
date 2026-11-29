@@ -68,6 +68,7 @@ export default function CandleChart({
   drawTool = "none",
   drawings = [],
   onAddDrawing,
+  onRemoveNear,
   trendDraft,
   onTrendDraft,
   overlayLevels = [],
@@ -114,6 +115,7 @@ export default function CandleChart({
   const draftRef = useRef(trendDraft);
   const drawingsRef = useRef(drawings);
   const onAddRef = useRef(onAddDrawing);
+  const onRemoveNearRef = useRef(onRemoveNear);
   const onDraftRef = useRef(onTrendDraft);
   const isRestoringRef = useRef(false);
   const [hudInfo, setHudInfo] = useState(null);
@@ -137,6 +139,9 @@ export default function CandleChart({
   useEffect(() => {
     onAddRef.current = onAddDrawing;
   }, [onAddDrawing]);
+  useEffect(() => {
+    onRemoveNearRef.current = onRemoveNear;
+  }, [onRemoveNear]);
   useEffect(() => {
     onDraftRef.current = onTrendDraft;
   }, [onTrendDraft]);
@@ -699,6 +704,11 @@ export default function CandleChart({
       if (p == null || !Number.isFinite(p)) return;
 
       const pt = { time: t, price: p };
+
+      if (tool === "eraser") {
+        onRemoveNearRef.current?.(pt);
+        return;
+      }
 
       if (tool === "hline" || tool === "hline_dot") {
         onAddRef.current?.({ id: tool + "-" + Date.now(), type: tool, price: p });

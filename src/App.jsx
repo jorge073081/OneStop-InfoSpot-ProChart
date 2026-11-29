@@ -2045,7 +2045,14 @@ export default function App() {
     saveStoredApiKeys(userKeys);
   }, [userKeys]);
 
-  const canUseApp = publicMode || hasAnyUserApiKey();
+  const hasKeyInState = (userKeys || []).some(function (k) {
+    if (!k || !k.value) return false;
+    var v = String(k.value).trim();
+    if (!v) return false;
+    // Accept raw key or Name "key" / Name=key formats
+    return v.length >= 4;
+  });
+  const canUseApp = publicMode || hasKeyInState || hasAnyUserApiKey();
   const [liveLagMs, setLiveLagMs] = useState(null);
   const lagSamplesRef = useRef([]);
   const lagUiAtRef = useRef(0);
@@ -4129,10 +4136,14 @@ export default function App() {
                 style={{ width: "100%", marginTop: 8 }}
                 onClick={function () {
                   saveStoredApiKeys(userKeys);
-                  if (hasAnyUserApiKey()) {
+                  var ok = (userKeys || []).some(function (k) {
+                    return k && String(k.value || "").trim().length >= 4;
+                  });
+                  if (ok) {
                     setShowKeysPanel(false);
+                    setLoginError("");
                   } else {
-                    setLoginError("Paste at least one valid API key");
+                    setLoginError("Paste at least one valid API key (4+ characters)");
                   }
                 }}
               >

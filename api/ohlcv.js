@@ -1,5 +1,13 @@
 export const config = { runtime: "edge" };
 
+const CB_V3_GRANULARITY = {
+  "1m": { name: "ONE_MINUTE", sec: 60 },
+  "5m": { name: "FIVE_MINUTE", sec: 300 },
+  "15m": { name: "FIFTEEN_MINUTE", sec: 900 },
+  "1h": { name: "ONE_HOUR", sec: 3600 },
+  "1d": { name: "ONE_DAY", sec: 86400 },
+};
+
 const CB_GRANULARITY = {
   "1m": 60,
   "5m": 300,
@@ -15,7 +23,6 @@ function json(data, status, cacheSec) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
-      // Shared edge cache for all visitors
       "Cache-Control":
         "public, s-maxage=" +
         sec +
@@ -48,15 +55,62 @@ async function fetchCoinbase(symbol, interval, limit) {
   if (interval === "4h" || interval === "1w") {
     throw new Error("coinbase_skip");
   }
+  const product = toCoinbaseProduct(symbol);
+  const g3 = CB_V3_GRANULARITY[interval];
+  if (g3) {
+    try {
+      const end = Math.floor(Date.now() / 1000);
+      const start = end - g3.sec * Math.min(300, limit || 300);
+      const url3 =
+        "https://api.coinbase.com/api/v3/brokerage/market/products/" +
+        encodeURIComponent(product) +
+        "/candles?start=" +
+        start +
+        "&end=" +
+        end +
+        "&granularity=" +
+        g3.name;
+      const res3 = await fetch(url3, {
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "OneStopInfoSpot-ProChart/1.0",
+        },
+      });
+      if (res3.ok) {
+        const data3 = await res3.json();
+        const raw3 = data3 && data3.candles;
+        if (Array.isArray(raw3) && raw3.length) {
+          return raw3
+            .slice(0, limit || 300)
+            .reverse()
+            .map(function (k) {
+              return {
+                time: Number(k.start),
+                low: parseFloat(k.low),
+                high: parseFloat(k.high),
+                open: parseFloat(k.open),
+                close: parseFloat(k.close),
+                volume: parseFloat(k.volume),
+              };
+            });
+        }
+      }
+    } catch (_) {}
+  }
+
   const granularity = CB_GRANULARITY[interval];
   if (!granularity) throw new Error("bad_interval");
-  const product = toCoinbaseProduct(symbol);
   const url =
     "https://api.exchange.coinbase.com/products/" +
     encodeURIComponent(product) +
     "/candles?granularity=" +
     granularity;
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  const res = await fetch(url, {
+    headers: {
+      Accept: "application/json",
+      "User-Agent": "OneStopInfoSpot-ProChart/1.0",
+    },
+  });
   if (!res.ok) throw new Error("Coinbase " + res.status);
   const raw = await res.json();
   if (!Array.isArray(raw) || !raw.length) throw new Error("Coinbase empty");
@@ -120,7 +174,6 @@ export default async function handler(request) {
     const interval = url.searchParams.get("interval") || "1d";
     const limit = parseInt(url.searchParams.get("limit") || "500", 10);
 
-    // Short TF cache less; daily/weekly cache longer
     let cacheSec = 20;
     if (interval === "1m" || interval === "5m") cacheSec = 12;
     if (interval === "1h" || interval === "4h") cacheSec = 30;

@@ -1550,6 +1550,54 @@ function saveSymbolLayout(sym, layout) {
 }
 
 
+
+/** Free spot mark: Coinbase stats, Binance.US 24h fallback. */
+async function fetchSpotMark(symbol) {
+  const sym = normalizeSymbol(symbol);
+  try {
+    const product = toCoinbaseProduct(sym);
+    const res = await fetch(
+      "https://api.exchange.coinbase.com/products/" +
+        encodeURIComponent(product) +
+        "/stats"
+    );
+    if (res.ok) {
+      const j = await res.json();
+      const last = parseFloat(j.last);
+      const open = parseFloat(j.open);
+      const chg =
+        open && Number.isFinite(open) && open !== 0 && Number.isFinite(last)
+          ? ((last - open) / open) * 100
+          : null;
+      if (Number.isFinite(last)) {
+        return { price: last, changePct: chg, source: "coinbase" };
+      }
+    }
+  } catch (_) {}
+  try {
+    let b = String(sym).toUpperCase().replace("-USD", "USDT").replace("-USDT", "USDT");
+    if (!b.endsWith("USDT") && !b.endsWith("USD")) b = b + "USDT";
+    b = b.replace("USDUSDT", "USDT");
+    const res = await fetch(
+      "https://api.binance.us/api/v3/ticker/24hr?symbol=" + encodeURIComponent(b)
+    );
+    if (res.ok) {
+      const j = await res.json();
+      const last = parseFloat(j.lastPrice);
+      const chg = parseFloat(j.priceChangePercent);
+      if (Number.isFinite(last)) {
+        return {
+          price: last,
+          changePct: Number.isFinite(chg) ? chg : null,
+          source: "binance",
+        };
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+
 export default function App() {
 
   const initial = useMemo(() => readParams(), []);
@@ -1575,6 +1623,7 @@ export default function App() {
     }
   });
   const [showWatch, setShowWatch] = useState(false);
+  const [watchMarks, setWatchMarks] = useState({});
   const [showLiq, setShowLiq] = useState(false);
   const [showBookWalls, setShowBookWalls] = useState(false);
   const [showOverlayBox, setShowOverlayBox] = useState(false);
@@ -1671,6 +1720,41 @@ export default function App() {
       localStorage.setItem("chart_desk_watchlist", JSON.stringify(watchlist));
     } catch {}
   }, [watchlist]);
+
+  // Watchlist live marks (public tickers; gentle poll)
+  useEffect(() => {
+    if (!watchlist.length) return undefined;
+    let cancelled = false;
+
+    const run = async () => {
+      const next = {};
+      for (let i = 0; i < watchlist.length; i++) {
+        if (cancelled) return;
+        const sym = watchlist[i];
+        try {
+          const mark = await fetchSpotMark(sym);
+          if (mark) next[sym] = mark;
+        } catch (_) {}
+        await new Promise(function (r) {
+          window.setTimeout(r, 120);
+        });
+      }
+      if (!cancelled && Object.keys(next).length) {
+        setWatchMarks(function (prev) {
+          return Object.assign({}, prev, next);
+        });
+      }
+    };
+
+    run();
+    const timer = window.setInterval(run, 25 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [watchlist]);
+
+
 
   useEffect(() => {
     try {
@@ -2984,8 +3068,8 @@ export default function App() {
                 top: "calc(100% + 6px)",
                 left: 0,
                 zIndex: 500,
-                width: 168,
-                maxHeight: 220,
+                width: 240,
+                maxHeight: 280,
                 overflowY: "auto",
                 padding: "6px",
                 borderRadius: 10,
@@ -3010,13 +3094,16 @@ export default function App() {
                   No tickers yet
                 </div>
               ) : (
-                watchlist.map((sym) => (
+                watchlist.map((sym) => {
+                  const mark = watchMarks[sym];
+                  const chg = mark && mark.changePct;
+                  return (
                   <div
                     key={sym}
                     style={{
                       display: "flex",
                       alignItems: "center",
-                      gap: 2,
+                      gap: 4,
                       marginBottom: 2,
                     }}
                   >
@@ -3034,9 +3121,52 @@ export default function App() {
                         background: symbol === sym ? "rgba(34, 211, 238, 0.15)" : "transparent",
                         color: symbol === sym ? "#22d3ee" : "#c5d0e0",
                         fontWeight: symbol === sym ? 600 : 500,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        minWidth: 0,
                       }}
                     >
-                      {displaySymbol(sym)}
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {displaySymbol(sym)}
+                      </span>
+                      <span
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "flex-end",
+                          fontVariantNumeric: "tabular-nums",
+                          flex: "0 0 auto",
+                        }}
+                      >
+                        <span style={{ fontSize: "0.68rem", color: "#e8eef7" }}>
+                          {mark && mark.price != null
+                            ? mark.price >= 1000
+                              ? mark.price.toLocaleString(undefined, {
+                                  maximumFractionDigits: 2,
+                                })
+                              : mark.price >= 1
+                                ? mark.price.toFixed(4)
+                                : mark.price.toPrecision(4)
+                            : "—"}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: "0.62rem",
+                            color:
+                              chg == null
+                                ? "#6b7c93"
+                                : chg >= 0
+                                  ? "#39FF14"
+                                  : "#FF073A",
+                          }}
+                        >
+                          {chg == null
+                            ? ""
+                            : (chg >= 0 ? "+" : "") + chg.toFixed(2) + "%"}
+                        </span>
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -3055,7 +3185,8 @@ export default function App() {
                       ×
                     </button>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           ) : null}

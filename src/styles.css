@@ -833,3 +833,120 @@ select {
 .top-live-chip.on .top-live-lag {
   color: #a7f3d0;
 }
+
+/* True multi-pane workspace */
+.ws-grid {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  padding: 4px;
+  box-sizing: border-box;
+}
+.ws-grid.ws-2 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr;
+}
+.ws-grid.ws-4 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+.ws-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: #0b0e11;
+  overflow: hidden;
+}
+.ws-pane.focused {
+  border-color: rgba(34, 211, 238, 0.45);
+  box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.12);
+}
+.ws-pane-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  flex: 0 0 auto;
+}
+.ws-pane-form {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.ws-pane-form input {
+  width: 88px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid #1e2630;
+  background: #0f141c;
+  color: #e8eef7;
+  font-size: 0.68rem;
+}
+.ws-pane-form button {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(34, 211, 238, 0.3);
+  background: rgba(34, 211, 238, 0.1);
+  color: #22d3ee;
+  font-size: 0.62rem;
+  cursor: pointer;
+}
+.ws-pane-tfs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.ws-tf {
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #8b9bb4;
+  font-size: 0.58rem;
+  cursor: pointer;
+}
+.ws-tf.active {
+  color: #22d3ee;
+  border-color: rgba(34, 211, 238, 0.35);
+  background: rgba(34, 211, 238, 0.1);
+}
+.ws-pane-status {
+  margin-left: auto;
+  font-size: 0.58rem;
+  color: #6b7c93;
+  letter-spacing: 0.03em;
+}
+.ws-pane-chart {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.ws-pane-chart .chart-panel {
+  height: 100%;
+}
+.ws-legacy {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+@media (max-width: 900px) {
+  .ws-grid.ws-2,
+  .ws-grid.ws-4 {
+    grid-template-columns: 1fr;
+    grid-template-rows: none;
+    overflow: auto;
+  }
+  .ws-pane {
+    min-height: 280px;
+  }
+}

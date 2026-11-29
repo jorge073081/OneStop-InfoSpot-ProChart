@@ -4642,6 +4642,7 @@ export default function App() {
 
           <div
             className={"multi-main" + (paneFocus === "main" ? " focused" : "")}
+            style={{ height: "100%", minHeight: 0, display: "flex", flexDirection: "column" }}
             onMouseDown={() => setPaneFocus("main")}
           >
           {overlayLegend.length ? (

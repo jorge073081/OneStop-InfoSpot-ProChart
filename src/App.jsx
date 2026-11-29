@@ -1880,6 +1880,21 @@ function saveSymbolLayout(sym, layout) {
 async function fetchSpotMark(symbol) {
   const sym = normalizeSymbol(symbol);
   try {
+    const res = await fetch(
+      "/api/mark?symbol=" + encodeURIComponent(sym)
+    );
+    if (res.ok) {
+      const j = await res.json();
+      if (j && Number.isFinite(j.price)) {
+        return {
+          price: j.price,
+          changePct: j.changePct != null ? j.changePct : null,
+          source: (j.source || "proxy") + "+edge",
+        };
+      }
+    }
+  } catch (_) {}
+  try {
     const product = toCoinbaseProduct(sym);
     const res = await fetch(
       "https://api.exchange.coinbase.com/products/" +
@@ -2387,6 +2402,13 @@ export default function App() {
   }, [drawings, wsOn]);
 
 
+  const wsPaneKey = (wsPanes || [])
+    .slice(0, wsLayout === 4 ? 4 : 2)
+    .map(function (p) {
+      return p.id + ":" + p.symbol + ":" + p.interval;
+    })
+    .join("|");
+
   // Fetch OHLCV for each visible workspace pane
   useEffect(() => {
     if (!wsOn) return undefined;
@@ -2418,19 +2440,13 @@ export default function App() {
     active.forEach(loadOne);
     const timer = window.setInterval(function () {
       active.forEach(loadOne);
-    }, 30 * 1000);
+    }, 45 * 1000);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [
-    wsOn,
-    wsLayout,
-    wsPanes.map(function (p) {
-      return p.id + ":" + p.symbol + ":" + p.interval;
-    }).join("|"),
-  ]);
+  }, [wsOn, wsLayout, wsPaneKey]);
 
 
 
@@ -2618,7 +2634,7 @@ export default function App() {
     // REST refresh keeps side panes honest; tape also patches last bar when on Coinbase
     pollTimer = window.setInterval(function () {
       loadSide(false);
-    }, 20 * 1000);
+    }, 30 * 1000);
 
     return () => {
       cancelled = true;
@@ -2655,7 +2671,7 @@ export default function App() {
     load(true);
     poll = window.setInterval(function () {
       load(false);
-    }, 20 * 1000);
+    }, 30 * 1000);
 
     return () => {
       cancelled = true;

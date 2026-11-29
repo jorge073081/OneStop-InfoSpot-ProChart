@@ -1153,3 +1153,58 @@ select {
   font-size: 0.62rem;
   color: #6b7c93;
 }
+
+.keys-panel-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2100;
+  background: rgba(0,0,0,0.55);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 10vh;
+  backdrop-filter: blur(4px);
+}
+.keys-panel-modal {
+  width: min(480px, 94vw);
+  border-radius: 12px;
+  border: 1px solid rgba(148,163,184,0.22);
+  background: #0f141c;
+  padding: 14px 16px 16px;
+  box-shadow: 0 24px 64px rgba(0,0,0,0.55);
+}
+.keys-panel-title {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6b7c93;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.keys-panel-note {
+  font-size: 0.68rem;
+  color: #8b9bb4;
+  line-height: 1.4;
+  margin: 0 0 10px;
+}
+.keys-row {
+  display: grid;
+  grid-template-columns: 110px 1fr auto;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.keys-row select,
+.keys-row input {
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid #1e2630;
+  background: #0b0e11;
+  color: #e8eef7;
+  font-size: 0.75rem;
+  padding: 0 8px;
+}
+.keys-panel-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}

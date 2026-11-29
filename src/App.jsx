@@ -983,12 +983,29 @@ function companionIntervals(current) {
 
 /** Spot setup suggestion from loaded bars + optional TF/funding/context. Not financial advice. */
 function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
+  const emptyChecklist = function () {
+    return [
+      { id: "tech", label: "Tech score", status: "fail", detail: "—" },
+      { id: "tf", label: "TF alignment", status: "fail", detail: "—" },
+      { id: "volume", label: "Volume", status: "warn", detail: "—" },
+      { id: "funding", label: "Funding", status: "warn", detail: "No data" },
+      { id: "pdh", label: "Prior day (PDH/PDL)", status: "warn", detail: "—" },
+    ];
+  };
+
   if (!bars || bars.length < 30) {
     return {
       ok: false,
       title: "Need more candles",
       detail: "Load at least ~30 bars for structure-based levels.",
       side: null,
+      score: 0,
+      reasons: [],
+      failed: ["Insufficient history (< 30 bars)"],
+      passed: [],
+      checklist: emptyChecklist(),
+      breakdown: [],
+      canPin: false,
     };
   }
 
@@ -996,7 +1013,6 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
   const last = bars[n - 1];
   const price = last.close;
 
-  // ATR(14) simple
   let atrSum = 0;
   const atrN = Math.min(14, n - 1);
   for (let i = n - atrN; i < n; i++) {
@@ -1010,7 +1026,6 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
   }
   const atr = atrSum / atrN || price * 0.01;
 
-  // Swings: last 20 bars
   const win = bars.slice(-20);
   let swingHigh = win[0].high;
   let swingLow = win[0].low;
@@ -1022,43 +1037,178 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
   const tech = analyzeChart(bars, "");
   const score = tech.score || 0;
 
-  // TF alignment tone
   const tfTone = (alignInfo && alignInfo.tone) || "muted";
   const tfLabel = (alignInfo && alignInfo.label) || "TF —";
 
-  // Volume
   let volAvg = 0;
   const vn = Math.min(20, n);
   for (let i = n - vn; i < n; i++) volAvg += bars[i].volume || 0;
   volAvg = volAvg / vn || 1;
   const volRatio = (last.volume || 0) / volAvg;
 
-  // Funding caution
   let fundingNote = null;
   let fundingCaution = false;
+  let fundingRate = null;
   if (funding && typeof funding.ratePct === "number") {
+    fundingRate = funding.ratePct;
     if (funding.ratePct >= 0.05) {
       fundingCaution = true;
-      fundingNote = "Funding elevated (longs paying) — crowd risk on longs";
+      fundingNote = "Funding elevated (+" + funding.ratePct.toFixed(3) + "%) — longs crowded";
     } else if (funding.ratePct <= -0.05) {
       fundingCaution = true;
-      fundingNote = "Funding negative (shorts paying) — crowd risk on shorts";
+      fundingNote = "Funding negative (" + funding.ratePct.toFixed(3) + "%) — shorts crowded";
     } else {
-      fundingNote = "Funding near neutral (" + funding.ratePct.toFixed(4) + "%)";
+      fundingNote = "Funding moderate (" + funding.ratePct.toFixed(3) + "%)";
     }
   }
 
-  // Liquidity note from market context
   let liqNote = null;
   if (marketCtx && marketCtx.liquidity) {
     liqNote = marketCtx.liquidity;
-    if (String(marketCtx.liquidity).indexOf("Thin") >= 0) {
-      fundingCaution = true; // reuse flag for size-down
+    if (String(marketCtx.liquidity).indexOf("Thin") >= 0) fundingCaution = true;
+  }
+
+  // Prior day relative to last price
+  let pd = null;
+  try {
+    pd = priorDayLevels(bars);
+  } catch (_) {}
+  let pdDetail = "Need more day structure";
+  let pdStatus = "warn";
+  if (pd) {
+    if (price > pd.high) {
+      pdDetail = "Above PDH " + Number(pd.high).toPrecision(6);
+      pdStatus = "pass";
+    } else if (price < pd.low) {
+      pdDetail = "Below PDL " + Number(pd.low).toPrecision(6);
+      pdStatus = "pass";
+    } else {
+      pdDetail = "Inside prior day range";
+      pdStatus = "warn";
     }
   }
 
-  // Decide side
-  let side = null; // "long" | "short" | null
+  const breakdown = [];
+  const passed = [];
+  const failed = [];
+
+  // Tech factor
+  let techStatus = "fail";
+  if (score >= 2) {
+    techStatus = "pass";
+    passed.push("Tech score " + score + " (bullish)");
+  } else if (score <= -2) {
+    techStatus = "pass";
+    passed.push("Tech score " + score + " (bearish)");
+  } else if (Math.abs(score) >= 1.5) {
+    techStatus = "warn";
+    failed.push("Tech score only " + score + " (need clearer lean)");
+  } else {
+    failed.push("Tech score " + score + " too neutral");
+  }
+  breakdown.push({
+    label: "Technical score",
+    value: String(score),
+    status: techStatus,
+    note: tech.bias || tech.summary || "",
+  });
+
+  // TF factor
+  let tfStatus = "warn";
+  if (tfTone === "up" || tfTone === "down") {
+    tfStatus = "pass";
+    passed.push("TF alignment: " + tfLabel);
+  } else {
+    failed.push("TF alignment mixed/unavailable (" + tfLabel + ")");
+  }
+  breakdown.push({
+    label: "Multi-TF badge",
+    value: tfLabel,
+    status: tfStatus,
+    note: (alignInfo && alignInfo.title) || "",
+  });
+
+  // Volume
+  let volStatus = "warn";
+  if (volRatio >= 1.3) {
+    volStatus = "pass";
+    passed.push("Volume " + volRatio.toFixed(2) + "× average");
+  } else if (volRatio < 0.7) {
+    volStatus = "fail";
+    failed.push("Volume light (" + volRatio.toFixed(2) + "× avg)");
+  } else {
+    failed.push("Volume only " + volRatio.toFixed(2) + "× avg (not strong)");
+  }
+  breakdown.push({
+    label: "Volume vs 20-bar avg",
+    value: volRatio.toFixed(2) + "×",
+    status: volStatus,
+    note: "",
+  });
+
+  // Funding
+  let fundStatus = "warn";
+  if (fundingRate == null) {
+    fundStatus = "warn";
+  } else if (!fundingCaution) {
+    fundStatus = "pass";
+    passed.push(fundingNote || "Funding OK");
+  } else {
+    fundStatus = "fail";
+    failed.push(fundingNote || "Funding caution");
+  }
+  breakdown.push({
+    label: "Funding",
+    value: fundingRate == null ? "n/a" : fundingRate.toFixed(3) + "%",
+    status: fundStatus,
+    note: fundingNote || "Open Funding panel to load",
+  });
+
+  // PDH/PDL
+  breakdown.push({
+    label: "Prior day location",
+    value: pd ? "mapped" : "n/a",
+    status: pdStatus,
+    note: pdDetail,
+  });
+  if (pdStatus === "pass") passed.push(pdDetail);
+  else if (pd) failed.push("Price still inside prior day range");
+
+  const checklist = [
+    {
+      id: "tech",
+      label: "Tech score",
+      status: techStatus,
+      detail: "Score " + score + (tech.bias ? " · " + tech.bias : ""),
+    },
+    {
+      id: "tf",
+      label: "TF alignment",
+      status: tfStatus,
+      detail: tfLabel,
+    },
+    {
+      id: "volume",
+      label: "Volume",
+      status: volStatus,
+      detail: volRatio.toFixed(2) + "× average",
+    },
+    {
+      id: "funding",
+      label: "Funding",
+      status: fundStatus,
+      detail: fundingNote || "No funding loaded",
+    },
+    {
+      id: "pdh",
+      label: "Prior day (PDH/PDL)",
+      status: pdStatus,
+      detail: pdDetail,
+    },
+  ];
+
+  // Decide side (same rules, but report failures clearly)
+  let side = null;
   let reasons = [];
 
   if (score >= 2 && tfTone !== "down") {
@@ -1074,6 +1224,12 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     side = "short";
     reasons.push("Mild tech + TF lean down");
   } else {
+    if (score >= 2 && tfTone === "down") {
+      failed.push("Bullish tech blocked by TF lean down");
+    }
+    if (score <= -2 && tfTone === "up") {
+      failed.push("Bearish tech blocked by TF lean up");
+    }
     return {
       ok: true,
       side: null,
@@ -1083,13 +1239,14 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
       price: price,
       score: score,
       tfLabel: tfLabel,
-      reasons: [
-        "Tech: " + (tech.bias || "n/a"),
-        "TF: " + tfLabel,
-        volRatio >= 1.2 ? "Volume active" : "Volume quiet",
-      ],
+      reasons: reasons,
+      passed: passed,
+      failed: failed,
+      checklist: checklist,
+      breakdown: breakdown,
       fundingNote: fundingNote,
       liqNote: liqNote,
+      canPin: false,
       disclaimer: true,
     };
   }
@@ -1098,17 +1255,13 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
   if (volRatio >= 1.3) reasons.push("Volume " + volRatio.toFixed(2) + "× avg (supportive)");
   else if (volRatio < 0.7) reasons.push("Volume light — weaker conviction");
 
-  // Levels
   let entryLow, entryHigh, stop, t1, t2;
   if (side === "long") {
-    // Prefer pullback toward swing mid / last low area
     const pull = Math.max(swingLow, price - atr * 0.8);
-    entryLow = Math.min(pull, price);
-    entryHigh = price;
-    // If extended above mid-range, suggest waiting for dip
-    const mid = (swingHigh + swingLow) / 2;
-    const extended = price > mid + atr * 0.5;
-    if (extended) {
+    entryLow = Math.min(price, pull);
+    entryHigh = Math.max(price, pull + atr * 0.25);
+    if (price > swingLow + atr * 1.2) {
+      const mid = (swingHigh + swingLow) / 2;
       entryHigh = Math.min(price, mid + atr * 0.15);
       entryLow = Math.max(swingLow, mid - atr * 0.4);
       reasons.push("Price extended — prefer dip into zone, not chase");
@@ -1117,36 +1270,45 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     const risk = Math.max(price * 0.001, entryHigh - stop);
     t1 = price + risk * 1.5;
     t2 = price + risk * 2.5;
-    // Cap target near swing high if close
-    if (swingHigh > price) t1 = Math.min(t1, swingHigh);
+    if (swingHigh > price && swingHigh < t2) t1 = Math.min(t1, swingHigh);
   } else {
-    const push = Math.min(swingHigh, price + atr * 0.8);
-    entryHigh = Math.max(push, price);
-    entryLow = price;
-    const mid = (swingHigh + swingLow) / 2;
-    const extended = price < mid - atr * 0.5;
-    if (extended) {
+    const bounce = Math.min(swingHigh, price + atr * 0.8);
+    entryHigh = Math.max(price, bounce);
+    entryLow = Math.min(price, bounce - atr * 0.25);
+    if (price < swingHigh - atr * 1.2) {
+      const mid = (swingHigh + swingLow) / 2;
       entryLow = Math.max(price, mid - atr * 0.15);
       entryHigh = Math.min(swingHigh, mid + atr * 0.4);
-      reasons.push("Price extended down — prefer bounce into zone");
+      reasons.push("Price extended lower — prefer bounce into zone");
     }
     stop = Math.max(entryHigh, swingHigh) + atr * 0.35;
     const risk = Math.max(price * 0.001, stop - entryLow);
     t1 = price - risk * 1.5;
     t2 = price - risk * 2.5;
-    if (swingLow < price) t1 = Math.max(t1, swingLow);
+    if (swingLow < price && swingLow > t2) t1 = Math.max(t1, swingLow);
   }
 
-  function fmt(x) {
-    if (x == null || !Number.isFinite(x)) return "—";
+  if (fundingCaution && side === "long" && fundingRate != null && fundingRate > 0) {
+    reasons.push("Size down: positive funding (longs crowded)");
+  }
+  if (fundingCaution && side === "short" && fundingRate != null && fundingRate < 0) {
+    reasons.push("Size down: negative funding (shorts crowded)");
+  }
+
+  const fmt = function (x) {
+    if (!Number.isFinite(x)) return "—";
     if (x >= 1000) return x.toLocaleString(undefined, { maximumFractionDigits: 2 });
     if (x >= 1) return x.toFixed(4);
-    return x.toPrecision(5);
-  }
+    return x.toPrecision(4);
+  };
 
-  const sizeNote = fundingCaution
-    ? "Consider smaller size (funding and/or thin liquidity)."
-    : "Size only what you can risk; levels are structural, not guarantees.";
+  const checksPass = checklist.filter(function (c) {
+    return c.status === "pass";
+  }).length;
+  const canPin = !!side && checksPass >= 2;
+
+  const sizeNote =
+    "Suggestion only — size only what you can risk; levels are structural, not guarantees.";
 
   return {
     ok: true,
@@ -1164,13 +1326,18 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     t2: t2,
     fmt: fmt,
     reasons: reasons,
+    passed: passed,
+    failed: failed,
+    checklist: checklist,
+    breakdown: breakdown,
     fundingNote: fundingNote,
     liqNote: liqNote,
     sizeNote: sizeNote,
+    canPin: canPin,
+    checksPass: checksPass,
     disclaimer: true,
   };
 }
-
 
 
 /** Prior completed UTC day high/low/close from loaded bars (free, accurate). */
@@ -1718,6 +1885,9 @@ export default function App() {
   const [showSessions, setShowSessions] = useState(false);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
+  const [replayOn, setReplayOn] = useState(false);
+  const [replayIndex, setReplayIndex] = useState(0);
+  const fullBarsRef = useRef([]);
   const [showMultiTf, setShowMultiTf] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
   const [compareInput, setCompareInput] = useState("ETH-USD");
@@ -2923,6 +3093,9 @@ export default function App() {
 
   const pinSetupToChart = () => {
     if (!spotSetup || !spotSetup.side) return;
+    if (spotSetup.canPin === false) {
+      // still allow pin but user was warned in UI
+    }
     const ts = Date.now();
     const add = [];
     const pushH = (price, label) => {
@@ -3198,7 +3371,7 @@ export default function App() {
   const chartAnalysis = useMemo(() => {
     if (!showAnalysis) return null;
     try {
-      return analyzeChart(bars, symbol);
+      return analyzeChart(chartBars, symbol);
     } catch (_) {
       return {
         bias: "Error",
@@ -3210,10 +3383,26 @@ export default function App() {
     }
   }, [showAnalysis, bars, symbol]);
 
+
+  // Keep a full copy for offline replay (freeze while replaying)
+  useEffect(() => {
+    if (replayOn) return;
+    if (bars && bars.length) fullBarsRef.current = bars.slice();
+  }, [bars, replayOn]);
+
+  const chartBars = useMemo(() => {
+    if (!replayOn) return bars;
+    const full = fullBarsRef.current || bars || [];
+    if (!full.length) return bars;
+    const idx = Math.max(30, Math.min(replayIndex, full.length));
+    return full.slice(0, idx);
+  }, [bars, replayOn, replayIndex]);
+
+
   const spotSetup = useMemo(() => {
     if (!showSetup) return null;
     try {
-      return buildSpotSetup(bars, alignInfo, funding, marketCtx);
+      return buildSpotSetup(chartBars, alignInfo, funding, marketCtx);
     } catch (_) {
       return {
         ok: false,
@@ -3840,7 +4029,167 @@ export default function App() {
                   <div style={{ color: "#8b9bb4" }}>· {spotSetup.sizeNote}</div>
                 ) : null}
               </div>
-                            {spotSetup.side ? (
+                            
+              {spotSetup.checklist && spotSetup.checklist.length ? (
+                <div style={{ marginBottom: 10 }}>
+                  <div
+                    style={{
+                      fontSize: "0.62rem",
+                      letterSpacing: "0.06em",
+                      textTransform: "uppercase",
+                      color: "#6b7c93",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Checklist before pin
+                  </div>
+                  {spotSetup.checklist.map(function (c) {
+                    const color =
+                      c.status === "pass"
+                        ? "#39FF14"
+                        : c.status === "fail"
+                          ? "#FF073A"
+                          : "#eab308";
+                    return (
+                      <div
+                        key={c.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          fontSize: "0.68rem",
+                          padding: "3px 0",
+                          borderBottom: "1px solid rgba(148,163,184,0.06)",
+                        }}
+                      >
+                        <span style={{ color: color, fontWeight: 600 }}>
+                          {c.status === "pass" ? "✓" : c.status === "fail" ? "✗" : "·"}{" "}
+                          {c.label}
+                        </span>
+                        <span style={{ color: "#94a3b8", textAlign: "right" }}>{c.detail}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {spotSetup.breakdown && spotSetup.breakdown.length ? (
+                <div style={{ marginBottom: 10 }}>
+                  <div
+                    style={{
+                      fontSize: "0.62rem",
+                      letterSpacing: "0.06em",
+                      textTransform: "uppercase",
+                      color: "#6b7c93",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Score breakdown
+                  </div>
+                  {spotSetup.breakdown.map(function (b, i) {
+                    const color =
+                      b.status === "pass"
+                        ? "#39FF14"
+                        : b.status === "fail"
+                          ? "#FF073A"
+                          : "#eab308";
+                    return (
+                      <div key={i} style={{ marginBottom: 4, fontSize: "0.68rem" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between" }}>
+                          <span style={{ color: "#c5d0e0" }}>{b.label}</span>
+                          <span style={{ color: color, fontWeight: 600 }}>{b.value}</span>
+                        </div>
+                        {b.note ? (
+                          <div style={{ color: "#6b7c93", fontSize: "0.62rem" }}>{b.note}</div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {spotSetup.failed && spotSetup.failed.length ? (
+                <div style={{ marginBottom: 8, fontSize: "0.68rem", color: "#fca5a5" }}>
+                  <div style={{ fontWeight: 600, marginBottom: 2 }}>What failed / weak</div>
+                  <ul style={{ margin: 0, paddingLeft: 16 }}>
+                    {spotSetup.failed.map(function (f, i) {
+                      return <li key={i}>{f}</li>;
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+
+              {spotSetup.passed && spotSetup.passed.length ? (
+                <div style={{ marginBottom: 8, fontSize: "0.68rem", color: "#86efac" }}>
+                  <div style={{ fontWeight: 600, marginBottom: 2 }}>What passed</div>
+                  <ul style={{ margin: 0, paddingLeft: 16 }}>
+                    {spotSetup.passed.map(function (f, i) {
+                      return <li key={i}>{f}</li>;
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+
+              <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="interval-btn"
+                  style={{ fontSize: "0.68rem", padding: "4px 8px" }}
+                  onClick={function () {
+                    const full = fullBarsRef.current || bars || [];
+                    if (full.length < 40) return;
+                    setReplayOn(true);
+                    setReplayIndex(Math.max(30, full.length - 40));
+                  }}
+                  title="Replay last bars offline with the same setup rules"
+                >
+                  Replay
+                </button>
+                {replayOn ? (
+                  <>
+                    <button
+                      type="button"
+                      className="interval-btn"
+                      style={{ fontSize: "0.68rem", padding: "4px 8px" }}
+                      onClick={function () {
+                        setReplayIndex(function (i) {
+                          const full = fullBarsRef.current || [];
+                          return Math.min(full.length, i + 1);
+                        });
+                      }}
+                    >
+                      Step +1
+                    </button>
+                    <button
+                      type="button"
+                      className="interval-btn"
+                      style={{ fontSize: "0.68rem", padding: "4px 8px" }}
+                      onClick={function () {
+                        setReplayIndex(function (i) {
+                          return Math.max(30, i - 1);
+                        });
+                      }}
+                    >
+                      Step −1
+                    </button>
+                    <button
+                      type="button"
+                      className="interval-btn active"
+                      style={{ fontSize: "0.68rem", padding: "4px 8px" }}
+                      onClick={function () {
+                        setReplayOn(false);
+                        setReplayIndex(0);
+                      }}
+                    >
+                      Exit replay
+                    </button>
+                    <span style={{ fontSize: "0.62rem", color: "#6b7c93", alignSelf: "center" }}>
+                      bar {replayIndex}/{(fullBarsRef.current || []).length}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+{spotSetup.side ? (
                 <button
                   type="button"
                   className="interval-btn active"
@@ -3851,9 +4200,22 @@ export default function App() {
                     padding: "6px 10px",
                   }}
                   onClick={pinSetupToChart}
-                  title="Add entry/stop/targets as horizontal drawings"
+                  title={
+                    spotSetup.canPin
+                      ? "Add entry/stop/targets as horizontal drawings"
+                      : "Weak checklist — you can still pin, but confluence is low"
+                  }
+                  style={{
+                    width: "100%",
+                    marginBottom: 8,
+                    fontSize: "0.72rem",
+                    padding: "6px 10px",
+                    opacity: spotSetup.canPin ? 1 : 0.65,
+                  }}
                 >
-                  Pin levels to chart
+                  {spotSetup.canPin
+                    ? "Pin levels to chart"
+                    : "Pin anyway (weak checklist)"}
                 </button>
               ) : null}
 <div
@@ -5111,7 +5473,7 @@ export default function App() {
 
           {bars.length > 0 ? (
             <CandleChart
-              bars={bars}
+              bars={chartBars}
               symbol={symbol}
               interval={interval}
               showSma50={showSma50}

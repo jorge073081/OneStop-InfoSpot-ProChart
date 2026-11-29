@@ -450,29 +450,12 @@ export async function fetchTwelveDataQuote(symbol) {
 async function fetchOHLCVUncached(symbol, interval, limit) {
   const iv = interval || "1d";
   const lim = limit || 500;
-  const preferKeys = hasAnyUserApiKey();
-  const publicOk = isPublicModeUnlocked();
-
-  // 1) Twelve Data when key present (paid/user feed — preferred over free sockets for history)
-  if (keyFor("twelvedata")) {
-    try {
-      const bars = await fetchTwelveDataOHLCV(symbol, iv, lim);
-      return { bars: bars, source: "twelvedata" };
-    } catch (e) {
-      if (!publicOk && !keyFor("coinbase") && !keyFor("binance")) throw e;
+  try {
+    if (typeof fetchViaProxy === "function") {
+      try {
+        return await fetchViaProxy(symbol, iv, lim);
+      } catch (_) {}
     }
-  }
-
-  // 2) Without public-mode login, do not hit free Coinbase/Binance unless user has exchange keys
-  if (!publicOk && !keyFor("coinbase") && !keyFor("binance") && !keyFor("twelvedata")) {
-    throw new Error("Login for public feeds or add an API key (Twelve Data / Coinbase / Binance)");
-  }
-
-  // 3) Free public path (or exchange keys as headers) — existing Coinbase then Binance
-  try {
-    return await fetchViaProxy(symbol, iv, lim);
-  } catch (_) {}
-  try {
     const bars = await fetchCoinbaseOHLCV(symbol, iv, Math.min(300, lim));
     return { bars: bars, source: "coinbase" };
   } catch (e) {

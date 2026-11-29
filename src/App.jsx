@@ -883,15 +883,154 @@ function analyzeChart(bars, symbol) {
     factors.push({ name: "Swing structure", detail: "Mixed / range-like", dir: "flat" });
   }
 
-  // Candle
-  const body = last.close - last.open;
-  const range = Math.max(1e-12, last.high - last.low);
-  if (body > 0 && Math.abs(body) / range > 0.6) {
-    score += 0.5;
-    factors.push({ name: "Last candle", detail: "Strong close near highs", dir: "up" });
-  } else if (body < 0 && Math.abs(body) / range > 0.6) {
-    score -= 0.5;
-    factors.push({ name: "Last candle", detail: "Weak close near lows", dir: "down" });
+  // —— Strict candlestick patterns (shape match only, not signals) ——
+  function barParts(b) {
+    const range = Math.max(1e-12, b.high - b.low);
+    const body = Math.abs(b.close - b.open);
+    const upper = b.high - Math.max(b.open, b.close);
+    const lower = Math.min(b.open, b.close) - b.low;
+    const bodyRatio = body / range;
+    const bull = b.close >= b.open;
+    return { range: range, body: body, upper: upper, lower: lower, bodyRatio: bodyRatio, bull: bull };
+  }
+
+  const patterns = [];
+  const c0 = barParts(last);
+  const c1 = barParts(prev);
+  const prev2 = n >= 3 ? bars[n - 3] : null;
+
+  // Doji: very small body relative to range
+  if (c0.bodyRatio <= 0.08 && c0.range > 0) {
+    patterns.push({
+      name: "Doji",
+      detail: "Body ≤8% of range — indecision (shape only)",
+      dir: "flat",
+      weight: 0,
+    });
+  }
+
+  // Hammer: long lower wick, small body near top, little upper wick
+  if (
+    c0.lower >= c0.body * 2.2 &&
+    c0.lower >= c0.range * 0.55 &&
+    c0.upper <= c0.range * 0.15 &&
+    c0.bodyRatio <= 0.35
+  ) {
+    patterns.push({
+      name: "Hammer",
+      detail: "Long lower wick, body near highs — rejection of lows (shape only)",
+      dir: "up",
+      weight: 0.75,
+    });
+  }
+
+  // Shooting star: long upper wick, small body near bottom
+  if (
+    c0.upper >= c0.body * 2.2 &&
+    c0.upper >= c0.range * 0.55 &&
+    c0.lower <= c0.range * 0.15 &&
+    c0.bodyRatio <= 0.35
+  ) {
+    patterns.push({
+      name: "Shooting star",
+      detail: "Long upper wick, body near lows — rejection of highs (shape only)",
+      dir: "down",
+      weight: -0.75,
+    });
+  }
+
+  // Bullish engulfing: prior bearish body, current bullish body fully covers prior body
+  if (
+    !c1.bull &&
+    c0.bull &&
+    last.open <= prev.close &&
+    last.close >= prev.open &&
+    c0.body > c1.body * 1.05 &&
+    c0.bodyRatio >= 0.35
+  ) {
+    patterns.push({
+      name: "Bullish engulfing",
+      detail: "Current body fully covers prior bearish body (strict)",
+      dir: "up",
+      weight: 1,
+    });
+  }
+
+  // Bearish engulfing
+  if (
+    c1.bull &&
+    !c0.bull &&
+    last.open >= prev.close &&
+    last.close <= prev.open &&
+    c0.body > c1.body * 1.05 &&
+    c0.bodyRatio >= 0.35
+  ) {
+    patterns.push({
+      name: "Bearish engulfing",
+      detail: "Current body fully covers prior bullish body (strict)",
+      dir: "down",
+      weight: -1,
+    });
+  }
+
+  // Inside bar: full range inside prior range
+  if (last.high <= prev.high && last.low >= prev.low && c0.range < c1.range * 0.98) {
+    patterns.push({
+      name: "Inside bar",
+      detail: "Range inside prior bar — compression (shape only)",
+      dir: "flat",
+      weight: 0,
+    });
+  }
+
+  // Strong close (kept, softer than named patterns)
+  if (c0.bull && c0.bodyRatio > 0.65 && c0.upper <= c0.range * 0.2) {
+    patterns.push({
+      name: "Strong bullish close",
+      detail: "Body >65% of range, close near highs",
+      dir: "up",
+      weight: 0.5,
+    });
+  } else if (!c0.bull && c0.bodyRatio > 0.65 && c0.lower <= c0.range * 0.2) {
+    patterns.push({
+      name: "Strong bearish close",
+      detail: "Body >65% of range, close near lows",
+      dir: "down",
+      weight: -0.5,
+    });
+  }
+
+  // Deduplicate by name; apply volume confirmation soft boost
+  const seen = {};
+  const uniquePatterns = [];
+  for (let pi = 0; pi < patterns.length; pi++) {
+    const p = patterns[pi];
+    if (seen[p.name]) continue;
+    seen[p.name] = true;
+    let w = p.weight || 0;
+    let detail = p.detail;
+    if (w !== 0 && volRatio >= 1.4) {
+      w = w * 1.15;
+      detail = detail + " · volume " + volRatio.toFixed(2) + "× avg";
+    }
+    uniquePatterns.push({
+      name: "Pattern: " + p.name,
+      detail: detail,
+      dir: p.dir,
+    });
+    score += w;
+  }
+
+  if (!uniquePatterns.length) {
+    factors.push({
+      name: "Candle patterns",
+      detail: "No strict doji / hammer / star / engulfing / inside on last bar(s)",
+      dir: "flat",
+    });
+  } else {
+    for (let pi = 0; pi < uniquePatterns.length; pi++) {
+      factors.push(uniquePatterns[pi]);
+    }
   }
 
   score = Math.max(-10, Math.min(10, score));
@@ -924,11 +1063,12 @@ function analyzeChart(bars, symbol) {
   }
 
   return {
-    bias,
-    tone,
+    bias: bias,
+    tone: tone,
     score: Math.round(score * 10) / 10,
-    summary,
-    factors,
+    summary: summary,
+    factors: factors,
+    patterns: uniquePatterns,
     symbol: symbol,
     last: last.close,
   };
@@ -4348,6 +4488,44 @@ export default function App() {
               <div style={{ color: "#94a3b8", marginBottom: 8, lineHeight: 1.35 }}>
                 {chartAnalysis.summary}
               </div>
+                {chartAnalysis.patterns && chartAnalysis.patterns.length ? (
+                  <div style={{ marginTop: 8, marginBottom: 6 }}>
+                    <div
+                      style={{
+                        fontSize: "0.62rem",
+                        letterSpacing: "0.06em",
+                        textTransform: "uppercase",
+                        color: "#6b7c93",
+                        marginBottom: 4,
+                      }}
+                    >
+                      Strict candle patterns
+                    </div>
+                    {chartAnalysis.patterns.map(function (p, i) {
+                      return (
+                        <div
+                          key={i}
+                          style={{
+                            fontSize: "0.7rem",
+                            color:
+                              p.dir === "up"
+                                ? "#86efac"
+                                : p.dir === "down"
+                                  ? "#fca5a5"
+                                  : "#c5d0e0",
+                            marginBottom: 2,
+                          }}
+                        >
+                          {p.name.replace("Pattern: ", "")} — {p.detail}
+                        </div>
+                      );
+                    })}
+                    <div style={{ fontSize: "0.6rem", color: "#6b7c93", marginTop: 4 }}>
+                      Shape match only — not a trade signal.
+                    </div>
+                  </div>
+                ) : null}
+
               <div style={{ display: "grid", gap: 5 }}>
                 {(chartAnalysis.factors || []).map(function (f, i) {
                   return (

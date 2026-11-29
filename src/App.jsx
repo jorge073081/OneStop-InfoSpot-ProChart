@@ -4363,12 +4363,6 @@ export default function App() {
                 <button
                   type="button"
                   className="interval-btn active"
-                  style={{
-                    width: "100%",
-                    marginBottom: 8,
-                    fontSize: "0.72rem",
-                    padding: "6px 10px",
-                  }}
                   onClick={pinSetupToChart}
                   title={
                     spotSetup.canPin

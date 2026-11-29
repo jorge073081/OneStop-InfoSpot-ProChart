@@ -54,15 +54,47 @@ export function setPublicModeUnlocked(on) {
 
 function keyFor(provider) {
   const keys = getStoredApiKeys();
+  const want = String(provider || "").toLowerCase();
+  const aliases = {
+    twelvedata: ["twelvedata", "twelve_data", "twelve-data", "12data"],
+    coinbase: ["coinbase", "cb"],
+    binance: ["binance", "binanceus"],
+    coingecko: ["coingecko", "cg"],
+    custom: ["custom"],
+  };
+  const names = aliases[want] || [want];
   const hit = keys.find(function (k) {
-    return k && k.provider === provider && k.value && String(k.value).trim();
+    if (!k || !k.value || !String(k.value).trim()) return false;
+    const p = String(k.provider || "").toLowerCase();
+    return names.indexOf(p) >= 0;
   });
-  if (!hit) return "";
+  if (!hit) {
+    // fallback: any slot whose pasted text mentions provider name
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (!k || !k.value) continue;
+      const raw = String(k.value);
+      if (want === "twelvedata" && /twelve|12data/i.test(raw)) {
+        return parseKeyInput(raw).value || raw.trim();
+      }
+    }
+    return "";
+  }
   const parsed = parseKeyInput(hit.value);
   return parsed.value || String(hit.value).trim();
 }
 
 export function hasAnyUserApiKey() {
+  try {
+    const keys = getStoredApiKeys();
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (!k) continue;
+      const parsed = parseKeyInput(k.value || "");
+      const val = (parsed.value || k.value || "").trim();
+      if (val.length >= 4) return true;
+    }
+  } catch (e) {}
   return ["coinbase", "twelvedata", "coingecko", "custom", "binance"].some(
     function (p) {
       return !!keyFor(p);

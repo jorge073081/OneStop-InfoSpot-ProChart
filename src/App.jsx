@@ -2114,36 +2114,6 @@ export default function App() {
   const [showSessions, setShowSessions] = useState(false);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
-  const [showKeysPanel, setShowKeysPanel] = useState(false);
-  const [userKeys, setUserKeys] = useState(function () {
-    try {
-      const raw = localStorage.getItem("chart_desk_user_api_keys_v1");
-      const arr = raw ? JSON.parse(raw) : [];
-      const base = Array.isArray(arr) ? arr.slice(0, 4) : [];
-      while (base.length < 4) {
-        base.push({
-          provider:
-            base.length === 0
-              ? "coinbase"
-              : base.length === 1
-                ? "binance"
-                : base.length === 2
-                  ? "coingecko"
-                  : "custom",
-          value: "",
-          label: "",
-        });
-      }
-      return base.slice(0, 4);
-    } catch (e) {
-      return [
-        { provider: "coinbase", value: "", label: "" },
-        { provider: "binance", value: "", label: "" },
-        { provider: "coingecko", value: "", label: "" },
-        { provider: "custom", value: "", label: "" },
-      ];
-    }
-  });
   const [replayOn, setReplayOn] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
   const fullBarsRef = useRef([]);
@@ -2204,14 +2174,7 @@ export default function App() {
     } catch {}
   }, [watchlist]);
 
-  useEffect(function () {
-    try {
-      localStorage.setItem(
-        "chart_desk_user_api_keys_v1",
-        JSON.stringify((userKeys || []).slice(0, 4))
-      );
-    } catch (e) {}
-  }, [userKeys]);
+  
 
   // Watchlist live marks (public tickers; gentle poll)
   useEffect(() => {

@@ -1880,21 +1880,6 @@ function saveSymbolLayout(sym, layout) {
 async function fetchSpotMark(symbol) {
   const sym = normalizeSymbol(symbol);
   try {
-    const res = await fetch(
-      "/api/mark?symbol=" + encodeURIComponent(sym)
-    );
-    if (res.ok) {
-      const j = await res.json();
-      if (j && Number.isFinite(j.price)) {
-        return {
-          price: j.price,
-          changePct: j.changePct != null ? j.changePct : null,
-          source: (j.source || "proxy") + "+edge",
-        };
-      }
-    }
-  } catch (_) {}
-  try {
     const product = toCoinbaseProduct(sym);
     const res = await fetch(
       "https://api.exchange.coinbase.com/products/" +
@@ -4363,6 +4348,12 @@ export default function App() {
                 <button
                   type="button"
                   className="interval-btn active"
+                  style={{
+                    width: "100%",
+                    marginBottom: 8,
+                    fontSize: "0.72rem",
+                    padding: "6px 10px",
+                  }}
                   onClick={pinSetupToChart}
                   title={
                     spotSetup.canPin

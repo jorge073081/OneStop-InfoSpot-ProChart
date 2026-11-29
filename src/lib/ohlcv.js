@@ -10,85 +10,6 @@ const CB_GRANULARITY = {
   "1d": 86400,
 };
 
-const INTERVAL_SEC = {
-  "1m": 60,
-  "5m": 300,
-  "15m": 900,
-  "1h": 3600,
-  "4h": 14400,
-  "1d": 86400,
-  "1w": 604800,
-};
-
-/** Sort, dedupe, fix OHLC, optionally fill missing buckets so the chart is continuous. */
-export function normalizeBars(bars, interval) {
-  if (!bars || !bars.length) return [];
-  const byT = new Map();
-  for (let i = 0; i < bars.length; i++) {
-    const b = bars[i];
-    if (!b || !Number.isFinite(b.time)) continue;
-    const open = Number(b.open);
-    const high = Number(b.high);
-    const low = Number(b.low);
-    const close = Number(b.close);
-    if (![open, high, low, close].every(Number.isFinite)) continue;
-    const hi = Math.max(high, open, close);
-    const lo = Math.min(low, open, close);
-    const time = Math.floor(Number(b.time));
-    // keep last write for duplicate timestamps
-    byT.set(time, {
-      time: time,
-      open: open,
-      high: hi,
-      low: lo,
-      close: close,
-      volume: Number(b.volume) || 0,
-    });
-  }
-  const times = Array.from(byT.keys()).sort(function (a, b) {
-    return a - b;
-  });
-  if (!times.length) return [];
-
-  const step = INTERVAL_SEC[interval] || 0;
-  const out = [];
-  for (let i = 0; i < times.length; i++) {
-    const t = times[i];
-    const bar = byT.get(t);
-    if (step > 0 && out.length) {
-      const prev = out[out.length - 1];
-      let cursor = prev.time + step;
-      // Cap fill so a bad timestamp cannot explode memory
-      let guard = 0;
-      while (cursor < t && guard < 5000) {
-        out.push({
-          time: cursor,
-          open: prev.close,
-          high: prev.close,
-          low: prev.close,
-          close: prev.close,
-          volume: 0,
-        });
-        cursor += step;
-        guard++;
-      }
-    }
-    out.push(bar);
-  }
-  return out;
-}
-
-function barDensity(bars, interval) {
-  if (!bars || bars.length < 5) return 0;
-  const step = INTERVAL_SEC[interval] || 0;
-  if (!step) return 1;
-  const span = bars[bars.length - 1].time - bars[0].time;
-  if (span <= 0) return 1;
-  const expected = span / step + 1;
-  return bars.length / expected;
-}
-
-
 export function toCoinbaseProduct(symbol) {
   const s = symbol.toUpperCase().trim();
   if (s.includes("-")) return s;
@@ -154,66 +75,14 @@ function ohlcvKey(symbol, interval, limit) {
   return String(symbol || "").toUpperCase() + "|" + String(interval || "") + "|" + String(limit || 500);
 }
 
-async function fetchViaProxy(symbol, interval, limit) {
-  const q = new URLSearchParams({
-    symbol: String(symbol || "BTCUSDT"),
-    interval: String(interval || "1d"),
-    limit: String(limit || 500),
-  });
-  const res = await fetch("/api/ohlcv?" + q.toString());
-  if (!res.ok) throw new Error("proxy " + res.status);
-  const data = await res.json();
-  if (!data || !Array.isArray(data.bars) || !data.bars.length) {
-    throw new Error("proxy empty");
-  }
-  return {
-    bars: data.bars,
-    source: (data.source || "proxy") + "+edge",
-  };
-}
-
-async function fetchDirectBest(symbol, interval, limit) {
-  const iv = interval || "1d";
-  const lim = limit || 500;
-  let cb = null;
-  let bn = null;
-  try {
-    cb = await fetchCoinbaseOHLCV(symbol, iv, Math.min(300, lim));
-  } catch (_) {}
-  try {
-    bn = await fetchBinanceOHLCV(symbol, iv, lim);
-  } catch (_) {}
-
-  const cbN = cb ? normalizeBars(cb, iv) : [];
-  const bnN = bn ? normalizeBars(bn, iv) : [];
-
-  // Prefer denser continuous series (Binance usually fills empty buckets better on alts)
-  const dCb = barDensity(cbN, iv);
-  const dBn = barDensity(bnN, iv);
-
-  if (bnN.length >= 30 && (dBn >= dCb || cbN.length < 30)) {
-    return { bars: bnN, source: "binance" };
-  }
-  if (cbN.length >= 10) {
-    return { bars: cbN, source: "coinbase" };
-  }
-  if (bnN.length) return { bars: bnN, source: "binance" };
-  if (cbN.length) return { bars: cbN, source: "coinbase" };
-  throw new Error("No OHLCV data");
-}
-
 async function fetchOHLCVUncached(symbol, interval, limit) {
-  const iv = interval || "1d";
-  // Prefer shared Vercel edge cache
   try {
-    const proxied = await fetchViaProxy(symbol, iv, limit);
-    const bars = normalizeBars(proxied.bars || [], iv);
-    // If proxy data is sparse, fall through to direct best-of
-    if (bars.length >= 30 && barDensity(bars, iv) >= 0.75) {
-      return { bars: bars, source: proxied.source || "proxy" };
-    }
-  } catch (_) {}
-  return fetchDirectBest(symbol, iv, limit);
+    const bars = await fetchCoinbaseOHLCV(symbol, interval || "1d", 300);
+    return { bars: bars, source: "coinbase" };
+  } catch (e) {
+    const bars = await fetchBinanceOHLCV(symbol, interval || "1d", limit || 500);
+    return { bars: bars, source: "binance" };
+  }
 }
 
 export async function fetchOHLCV(symbol, interval, limit) {
@@ -364,83 +233,4 @@ export function macd(bars, fast, slow, signal) {
     }
   }
   return { macdLine: macdLine, signal: sig, hist: hist };
-}
-
-
-export function stoch(bars, kPeriod, dPeriod) {
-  kPeriod = kPeriod || 14;
-  dPeriod = dPeriod || 3;
-  const kLine = [];
-  for (let i = 0; i < bars.length; i++) {
-    if (i < kPeriod - 1) continue;
-    let hi = bars[i - kPeriod + 1].high;
-    let lo = bars[i - kPeriod + 1].low;
-    for (let j = i - kPeriod + 2; j <= i; j++) {
-      if (bars[j].high > hi) hi = bars[j].high;
-      if (bars[j].low < lo) lo = bars[j].low;
-    }
-    const range = hi - lo;
-    const k = range === 0 ? 50 : ((bars[i].close - lo) / range) * 100;
-    kLine.push({ time: bars[i].time, value: k });
-  }
-  const dLine = [];
-  for (let i = 0; i < kLine.length; i++) {
-    if (i < dPeriod - 1) continue;
-    let s = 0;
-    for (let j = i - dPeriod + 1; j <= i; j++) s += kLine[j].value;
-    dLine.push({ time: kLine[i].time, value: s / dPeriod });
-  }
-  return { k: kLine, d: dLine };
-}
-
-export function atr(bars, period) {
-  period = period || 14;
-  const out = [];
-  if (!bars || bars.length < 2) return out;
-  const trs = [];
-  for (let i = 0; i < bars.length; i++) {
-    if (i === 0) {
-      trs.push(bars[i].high - bars[i].low);
-      continue;
-    }
-    const tr = Math.max(
-      bars[i].high - bars[i].low,
-      Math.abs(bars[i].high - bars[i - 1].close),
-      Math.abs(bars[i].low - bars[i - 1].close)
-    );
-    trs.push(tr);
-  }
-  let sum = 0;
-  for (let i = 0; i < trs.length; i++) {
-    sum += trs[i];
-    if (i >= period) sum -= trs[i - period];
-    if (i >= period - 1) {
-      out.push({ time: bars[i].time, value: sum / period });
-    }
-  }
-  return out;
-}
-
-export function vwap(bars) {
-  const out = [];
-  if (!bars || !bars.length) return out;
-  let cumPV = 0;
-  let cumV = 0;
-  let dayKey = null;
-  for (let i = 0; i < bars.length; i++) {
-    const b = bars[i];
-    const key = new Date(b.time * 1000).toISOString().slice(0, 10);
-    if (key !== dayKey) {
-      dayKey = key;
-      cumPV = 0;
-      cumV = 0;
-    }
-    const typical = (b.high + b.low + b.close) / 3;
-    const vol = b.volume || 0;
-    cumPV += typical * vol;
-    cumV += vol;
-    const val = cumV > 0 ? cumPV / cumV : typical;
-    out.push({ time: b.time, value: val });
-  }
-  return out;
 }

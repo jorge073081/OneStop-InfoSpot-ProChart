@@ -2113,17 +2113,6 @@ export default function App() {
   const [showSessions, setShowSessions] = useState(false);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
-  
-      return base.slice(0, 4);
-    } catch (e) {
-      return [
-        { provider: "coinbase", value: "", label: "" },
-        { provider: "binance", value: "", label: "" },
-        { provider: "coingecko", value: "", label: "" },
-        { provider: "custom", value: "", label: "" },
-      ];
-    }
-  });
   const [replayOn, setReplayOn] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
   const fullBarsRef = useRef([]);

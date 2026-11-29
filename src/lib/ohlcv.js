@@ -1,14 +1,5 @@
-const COINBASE_V3 = "https://api.coinbase.com/api/v3/brokerage/market";
-const COINBASE_EX = "https://api.exchange.coinbase.com";
+const COINBASE = "https://api.exchange.coinbase.com";
 const BINANCE_US = "https://api.binance.us/api/v3/klines";
-
-const CB_V3_GRANULARITY = {
-  "1m": { name: "ONE_MINUTE", sec: 60 },
-  "5m": { name: "FIVE_MINUTE", sec: 300 },
-  "15m": { name: "FIFTEEN_MINUTE", sec: 900 },
-  "1h": { name: "ONE_HOUR", sec: 3600 },
-  "1d": { name: "ONE_DAY", sec: 86400 },
-};
 
 const CB_GRANULARITY = {
   "1m": 60,
@@ -19,73 +10,101 @@ const CB_GRANULARITY = {
   "1d": 86400,
 };
 
+const INTERVAL_SEC = {
+  "1m": 60,
+  "5m": 300,
+  "15m": 900,
+  "1h": 3600,
+  "4h": 14400,
+  "1d": 86400,
+  "1w": 604800,
+};
+
+/** Sort, dedupe, fix OHLC, optionally fill missing buckets so the chart is continuous. */
+export function normalizeBars(bars, interval) {
+  if (!bars || !bars.length) return [];
+  const byT = new Map();
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (!b || !Number.isFinite(b.time)) continue;
+    const open = Number(b.open);
+    const high = Number(b.high);
+    const low = Number(b.low);
+    const close = Number(b.close);
+    if (![open, high, low, close].every(Number.isFinite)) continue;
+    const hi = Math.max(high, open, close);
+    const lo = Math.min(low, open, close);
+    const time = Math.floor(Number(b.time));
+    // keep last write for duplicate timestamps
+    byT.set(time, {
+      time: time,
+      open: open,
+      high: hi,
+      low: lo,
+      close: close,
+      volume: Number(b.volume) || 0,
+    });
+  }
+  const times = Array.from(byT.keys()).sort(function (a, b) {
+    return a - b;
+  });
+  if (!times.length) return [];
+
+  const step = INTERVAL_SEC[interval] || 0;
+  const out = [];
+  for (let i = 0; i < times.length; i++) {
+    const t = times[i];
+    const bar = byT.get(t);
+    if (step > 0 && out.length) {
+      const prev = out[out.length - 1];
+      let cursor = prev.time + step;
+      // Cap fill so a bad timestamp cannot explode memory
+      let guard = 0;
+      while (cursor < t && guard < 5000) {
+        out.push({
+          time: cursor,
+          open: prev.close,
+          high: prev.close,
+          low: prev.close,
+          close: prev.close,
+          volume: 0,
+        });
+        cursor += step;
+        guard++;
+      }
+    }
+    out.push(bar);
+  }
+  return out;
+}
+
+function barDensity(bars, interval) {
+  if (!bars || bars.length < 5) return 0;
+  const step = INTERVAL_SEC[interval] || 0;
+  if (!step) return 1;
+  const span = bars[bars.length - 1].time - bars[0].time;
+  if (span <= 0) return 1;
+  const expected = span / step + 1;
+  return bars.length / expected;
+}
+
+
 export function toCoinbaseProduct(symbol) {
-  const s = String(symbol || "BTCUSDT").toUpperCase().trim();
+  const s = symbol.toUpperCase().trim();
   if (s.includes("-")) return s;
   if (s.endsWith("USDT")) return s.slice(0, -4) + "-USD";
   if (s.endsWith("USD")) return s.slice(0, -3) + "-USD";
   return s + "-USD";
 }
 
-function toBinanceSymbol(symbol) {
-  let s = String(symbol || "BTCUSDT").toUpperCase().replace(/\s+/g, "");
-  if (s.endsWith("-USD")) s = s.replace("-USD", "USDT");
-  if (s.endsWith("-USDT")) s = s.replace("-USDT", "USDT");
-  if (!s.endsWith("USDT") && !s.endsWith("USD")) s = s + "USDT";
-  return s.replace("USDUSDT", "USDT");
-}
-
 async function fetchCoinbaseOHLCV(symbol, interval, limit = 300) {
-  const product = toCoinbaseProduct(symbol);
-  const g3 = CB_V3_GRANULARITY[interval];
-  if (g3) {
-    try {
-      const end = Math.floor(Date.now() / 1000);
-      const start = end - g3.sec * Math.min(300, limit || 300);
-      const url3 =
-        COINBASE_V3 +
-        "/products/" +
-        encodeURIComponent(product) +
-        "/candles?start=" +
-        start +
-        "&end=" +
-        end +
-        "&granularity=" +
-        g3.name;
-      const res3 = await fetch(url3);
-      if (res3.ok) {
-        const data3 = await res3.json();
-        const raw3 = data3 && data3.candles;
-        if (Array.isArray(raw3) && raw3.length) {
-          return raw3
-            .slice(0, limit)
-            .reverse()
-            .map(function (k) {
-              return {
-                time: Number(k.start),
-                low: parseFloat(k.low),
-                high: parseFloat(k.high),
-                open: parseFloat(k.open),
-                close: parseFloat(k.close),
-                volume: parseFloat(k.volume),
-              };
-            });
-        }
-      }
-    } catch (_) {}
-  }
-
   if (interval === "4h" || interval === "1w") {
     throw new Error("Use Binance.US for 4h/1w");
   }
   const granularity = CB_GRANULARITY[interval];
   if (!granularity) throw new Error("Unsupported interval");
-  const url =
-    COINBASE_EX +
-    "/products/" +
-    encodeURIComponent(product) +
-    "/candles?granularity=" +
-    granularity;
+  const product = toCoinbaseProduct(symbol);
+  const url = COINBASE + "/products/" + product + "/candles?granularity=" + granularity;
   const res = await fetch(url);
   if (!res.ok) throw new Error("Coinbase " + res.status);
   const raw = await res.json();
@@ -107,7 +126,7 @@ async function fetchCoinbaseOHLCV(symbol, interval, limit = 300) {
 
 async function fetchBinanceOHLCV(symbol, interval, limit) {
   const url = new URL(BINANCE_US);
-  url.searchParams.set("symbol", toBinanceSymbol(symbol));
+  url.searchParams.set("symbol", symbol);
   url.searchParams.set("interval", interval);
   url.searchParams.set("limit", String(Math.min(1000, Math.max(50, limit || 500))));
   const res = await fetch(url.toString());
@@ -153,25 +172,48 @@ async function fetchViaProxy(symbol, interval, limit) {
   };
 }
 
-async function fetchOHLCVUncached(symbol, interval, limit) {
-  // 1. Try direct Coinbase from browser first (avoids cloud IP blocks & supports v3 listings like ONDO)
+async function fetchDirectBest(symbol, interval, limit) {
+  const iv = interval || "1d";
+  const lim = limit || 500;
+  let cb = null;
+  let bn = null;
   try {
-    const bars = await fetchCoinbaseOHLCV(symbol, interval || "1d", 300);
-    return { bars: bars, source: "coinbase" };
+    cb = await fetchCoinbaseOHLCV(symbol, iv, Math.min(300, lim));
+  } catch (_) {}
+  try {
+    bn = await fetchBinanceOHLCV(symbol, iv, lim);
   } catch (_) {}
 
-  // 2. Try shared Vercel edge cache
-  try {
-    return await fetchViaProxy(symbol, interval, limit);
-  } catch (_) {
-    // 3. Final fallback to direct Binance.US
-    const bars = await fetchBinanceOHLCV(
-      symbol,
-      interval || "1d",
-      limit || 500
-    );
-    return { bars: bars, source: "binance" };
+  const cbN = cb ? normalizeBars(cb, iv) : [];
+  const bnN = bn ? normalizeBars(bn, iv) : [];
+
+  // Prefer denser continuous series (Binance usually fills empty buckets better on alts)
+  const dCb = barDensity(cbN, iv);
+  const dBn = barDensity(bnN, iv);
+
+  if (bnN.length >= 30 && (dBn >= dCb || cbN.length < 30)) {
+    return { bars: bnN, source: "binance" };
   }
+  if (cbN.length >= 10) {
+    return { bars: cbN, source: "coinbase" };
+  }
+  if (bnN.length) return { bars: bnN, source: "binance" };
+  if (cbN.length) return { bars: cbN, source: "coinbase" };
+  throw new Error("No OHLCV data");
+}
+
+async function fetchOHLCVUncached(symbol, interval, limit) {
+  const iv = interval || "1d";
+  // Prefer shared Vercel edge cache
+  try {
+    const proxied = await fetchViaProxy(symbol, iv, limit);
+    const bars = normalizeBars(proxied.bars || [], iv);
+    // If proxy data is sparse, fall through to direct best-of
+    if (bars.length >= 30 && barDensity(bars, iv) >= 0.75) {
+      return { bars: bars, source: proxied.source || "proxy" };
+    }
+  } catch (_) {}
+  return fetchDirectBest(symbol, iv, limit);
 }
 
 export async function fetchOHLCV(symbol, interval, limit) {

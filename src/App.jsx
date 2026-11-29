@@ -1684,7 +1684,19 @@ export default function App() {
   const [compareStatus, setCompareStatus] = useState("");
   const [compareDrawings, setCompareDrawings] = useState([]);
   const [compareTrendDraft, setCompareTrendDraft] = useState(null);
-  const [paneFocus, setPaneFocus] = useState("main"); // main | compare
+  const [paneFocus, setPaneFocus] = useState("main"); // main | compare | p0|p1|p2|p3
+  const [wsOn, setWsOn] = useState(false);
+  const [wsLayout, setWsLayout] = useState(2); // 2 | 4
+  const [wsPanes, setWsPanes] = useState([
+    { id: "p0", symbol: "BTCUSDT", interval: "15m" },
+    { id: "p1", symbol: "ETHUSDT", interval: "15m" },
+    { id: "p2", symbol: "SOLUSDT", interval: "1h" },
+    { id: "p3", symbol: "BTCUSDT", interval: "4h" },
+  ]);
+  const [wsBars, setWsBars] = useState({});
+  const [wsStatus, setWsStatus] = useState({});
+  const [wsDrawings, setWsDrawings] = useState({});
+  const [wsDrafts, setWsDrafts] = useState({});
   const [multiBarsA, setMultiBarsA] = useState([]);
   const [multiBarsB, setMultiBarsB] = useState([]);
   const [multiLabelA, setMultiLabelA] = useState("");
@@ -1951,6 +1963,100 @@ export default function App() {
       );
     } catch {}
   }, [compareDrawings, compareSymbol, showCompare]);
+
+
+  // Keep workspace pane 0 aligned with main chart symbol/TF
+  useEffect(() => {
+    setWsPanes((prev) => {
+      if (!prev.length) return prev;
+      if (prev[0].symbol === symbol && prev[0].interval === interval) return prev;
+      const next = prev.slice();
+      next[0] = { ...next[0], symbol: symbol, interval: interval };
+      return next;
+    });
+  }, [symbol, interval]);
+
+  // Load drawings for workspace panes
+  useEffect(() => {
+    if (!wsOn) return;
+    const n = wsLayout === 4 ? 4 : 2;
+    setWsDrawings((prev) => {
+      const out = { ...prev };
+      for (let i = 0; i < n; i++) {
+        const p = wsPanes[i];
+        if (!p) continue;
+        const key = p.symbol + "_" + p.interval;
+        if (out[p.id] != null) continue;
+        try {
+          const saved = localStorage.getItem("chart_desk_drawings_" + p.symbol);
+          out[p.id] = saved ? JSON.parse(saved) : [];
+        } catch {
+          out[p.id] = [];
+        }
+      }
+      return out;
+    });
+  }, [wsOn, wsLayout, wsPanes]);
+
+  // Persist focused workspace pane drawings when they change
+  useEffect(() => {
+    if (!wsOn || !String(paneFocus).startsWith("p")) return;
+    const p = wsPanes.find((x) => x.id === paneFocus);
+    const drawings = wsDrawings[paneFocus];
+    if (!p || !drawings) return;
+    try {
+      localStorage.setItem(
+        "chart_desk_drawings_" + p.symbol,
+        JSON.stringify(drawings)
+      );
+    } catch {}
+  }, [wsDrawings, paneFocus, wsOn, wsPanes]);
+
+  // Fetch OHLCV for each visible workspace pane
+  useEffect(() => {
+    if (!wsOn) return undefined;
+    let cancelled = false;
+    const n = wsLayout === 4 ? 4 : 2;
+    const active = wsPanes.slice(0, n);
+
+    const loadOne = async (p) => {
+      try {
+        const binanceInterval =
+          (INTERVALS.find((i) => i.id === p.interval) || {}).binance || "1d";
+        const res = await fetchOHLCV(p.symbol, binanceInterval, 500);
+        if (cancelled) return;
+        setWsBars((prev) => ({ ...prev, [p.id]: res.bars || [] }));
+        setWsStatus((prev) => ({
+          ...prev,
+          [p.id]: (res.source || "ok") + " · " + displaySymbol(p.symbol),
+        }));
+      } catch (e) {
+        if (!cancelled) {
+          setWsStatus((prev) => ({
+            ...prev,
+            [p.id]: e.message || "Load failed",
+          }));
+        }
+      }
+    };
+
+    active.forEach(loadOne);
+    const timer = window.setInterval(function () {
+      active.forEach(loadOne);
+    }, 30 * 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    wsOn,
+    wsLayout,
+    wsPanes.map(function (p) {
+      return p.id + ":" + p.symbol + ":" + p.interval;
+    }).join("|"),
+  ]);
+
 
 
   // Order book liquidity panel — only while open; never touches chart bars
@@ -2637,6 +2743,21 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+
+
+  const updateWsPane = (id, patch) => {
+    setWsPanes((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, ...patch } : p))
+    );
+    // If editing main-linked pane, push to global symbol/interval
+    if (id === "p0") {
+      if (patch.symbol) {
+        setSymbol(patch.symbol);
+        setSymbolInput(displaySymbol(patch.symbol));
+      }
+      if (patch.interval) setInterval(patch.interval);
+    }
+  };
 
   const pinSetupToChart = () => {
     if (!spotSetup || !spotSetup.side) return;
@@ -4123,7 +4244,10 @@ export default function App() {
               onClick={() =>
                 setShowMultiTf((v) => {
                   const next = !v;
-                  if (next) setShowCompare(false);
+                  if (next) {
+                    setShowCompare(false);
+                    setWsOn(false);
+                  }
                   return next;
                 })
               }
@@ -4144,7 +4268,10 @@ export default function App() {
                 onClick={() => {
                   setShowCompare((v) => {
                     const next = !v;
-                    if (next) setShowMultiTf(false);
+                    if (next) {
+                      setShowMultiTf(false);
+                      setWsOn(false);
+                    }
                     return next;
                   });
                 }}
@@ -4234,6 +4361,67 @@ export default function App() {
             </div>
           </div>
 
+
+            <div style={{ position: "relative", width: "100%" }}>
+              <button
+                type="button"
+                title="Multi-pane workspace"
+                aria-label="Workspace"
+                className={"tool-btn" + (wsOn ? " active" : "")}
+                onClick={() => {
+                  setWsOn((v) => {
+                    const next = !v;
+                    if (next) {
+                      setShowMultiTf(false);
+                      setShowCompare(false);
+                      setPaneFocus("p0");
+                      // seed p0 from main
+                      setWsPanes((prev) => {
+                        const n = prev.slice();
+                        n[0] = { ...n[0], symbol: symbol, interval: interval };
+                        return n;
+                      });
+                    } else {
+                      setPaneFocus("main");
+                    }
+                    return next;
+                  });
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <rect x="3" y="3" width="8" height="8" rx="1" />
+                  <rect x="13" y="3" width="8" height="8" rx="1" />
+                  <rect x="3" y="13" width="8" height="8" rx="1" />
+                  <rect x="13" y="13" width="8" height="8" rx="1" />
+                </svg>
+              </button>
+              {wsOn ? (
+                <div className="side-flyout" style={{ width: 160 }}>
+                  <div className="side-flyout-title">Workspace</div>
+                  <div className="side-presets">
+                    <button
+                      type="button"
+                      className={"side-preset" + (wsLayout === 2 ? " active" : "")}
+                      onClick={() => setWsLayout(2)}
+                    >
+                      2 panes
+                    </button>
+                    <button
+                      type="button"
+                      className={"side-preset" + (wsLayout === 4 ? " active" : "")}
+                      onClick={() => setWsLayout(4)}
+                    >
+                      4 panes
+                    </button>
+                  </div>
+                  <div className="side-flyout-note">
+                    Each pane has its own symbol &amp; TF. Click a pane to draw on it.
+                    Pane 1 tracks the main ticker.
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
           <div className="draw-divider" />
 
           {/* —— Drawing tools —— */}
@@ -4280,6 +4468,120 @@ export default function App() {
         </aside>
 
         <main className={"chart-wrap" + (showMultiTf ? " multi-tf" : "") + (showCompare ? " compare-assets" : "") + (alertFlash ? " alert-flash" : "")}>
+
+          {wsOn ? (
+            <div className={"ws-grid " + (wsLayout === 4 ? "ws-4" : "ws-2")}>
+              {wsPanes.slice(0, wsLayout === 4 ? 4 : 2).map(function (p) {
+                const barsP = wsBars[p.id] || [];
+                const focused = paneFocus === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className={"ws-pane" + (focused ? " focused" : "")}
+                    onMouseDown={function () {
+                      setPaneFocus(p.id);
+                    }}
+                  >
+                    <div className="ws-pane-bar">
+                      <form
+                        className="ws-pane-form"
+                        onSubmit={function (e) {
+                          e.preventDefault();
+                          const input = e.target.elements.sym;
+                          const next = normalizeSymbol(input.value);
+                          updateWsPane(p.id, { symbol: next });
+                        }}
+                      >
+                        <input
+                          name="sym"
+                          defaultValue={displaySymbol(p.symbol)}
+                          key={p.id + "-" + p.symbol}
+                          title="Symbol"
+                        />
+                        <button type="submit">Go</button>
+                      </form>
+                      <div className="ws-pane-tfs">
+                        {INTERVALS.map(function (iv) {
+                          return (
+                            <button
+                              key={iv.id}
+                              type="button"
+                              className={
+                                "ws-tf" + (p.interval === iv.id ? " active" : "")
+                              }
+                              onClick={function () {
+                                updateWsPane(p.id, { interval: iv.id });
+                              }}
+                            >
+                              {iv.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <span className="ws-pane-status">
+                        {focused ? "DRAW · " : ""}
+                        {wsStatus[p.id] || "…"}
+                      </span>
+                    </div>
+                    <div className="ws-pane-chart">
+                      {barsP.length > 0 ? (
+                        <CandleChart
+                          bars={barsP}
+                          symbol={p.symbol}
+                          interval={p.interval}
+                          showSma50={showSma50}
+                          showSma200={showSma200}
+                          showEma9={showEma9}
+                          showEma21={showEma21}
+                          showEma50={showEma50}
+                          showBb={showBb}
+                          showVwap={showVwap}
+                          showRsi={showRsi}
+                          showMacd={showMacd}
+                          showStoch={showStoch}
+                          showAtr={showAtr}
+                          drawTool={focused ? drawTool : "none"}
+                          drawings={wsDrawings[p.id] || []}
+                          onAddDrawing={function (d) {
+                            setWsDrawings(function (prev) {
+                              const cur = prev[p.id] || [];
+                              return Object.assign({}, prev, {
+                                [p.id]: cur.concat([d]),
+                              });
+                            });
+                          }}
+                          trendDraft={wsDrafts[p.id] || null}
+                          onTrendDraft={function (d) {
+                            setWsDrafts(function (prev) {
+                              return Object.assign({}, prev, { [p.id]: d });
+                            });
+                          }}
+                          overlayLevels={[]}
+                          fitNonce={focused ? fitNonce : 0}
+                        />
+                      ) : (
+                        <div
+                          className="chart-panel"
+                          style={{
+                            display: "grid",
+                            placeItems: "center",
+                            color: "#8b9bb4",
+                            fontSize: "0.75rem",
+                          }}
+                        >
+                          {wsStatus[p.id] || "Loading…"}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+
+          <div style={{ display: wsOn ? "none" : undefined, flex: 1, minHeight: 0, flexDirection: "column", height: "100%" }} className={wsOn ? "" : "ws-legacy"}>
+
           {drawTool !== "none" ? (
             <div className="draw-banner">
               <span>
@@ -4425,7 +4727,9 @@ export default function App() {
             </div>
           ) : null}
 
-        </main>
+        
+          </div>
+</main>
       </div>
 
       <footer className={`status${error ? " error" : ""}`}>

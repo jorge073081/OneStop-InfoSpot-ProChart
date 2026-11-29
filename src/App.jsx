@@ -4247,6 +4247,7 @@ export default function App() {
                   if (next) {
                     setShowCompare(false);
                     setWsOn(false);
+                    setPaneFocus("main");
                   }
                   return next;
                 })
@@ -4580,7 +4581,20 @@ export default function App() {
           ) : null}
 
 
-          <div style={{ display: wsOn ? "none" : undefined, flex: 1, minHeight: 0, flexDirection: "column", height: "100%" }} className={wsOn ? "" : "ws-legacy"}>
+          <div
+            className={
+              "ws-legacy" +
+              (showMultiTf ? " multi-tf-inner" : "") +
+              (showCompare ? " compare-inner" : "")
+            }
+            style={{
+              display: wsOn ? "none" : undefined,
+              flex: 1,
+              minHeight: 0,
+              height: "100%",
+              width: "100%",
+            }}
+          >
 
           {drawTool !== "none" ? (
             <div className="draw-banner">

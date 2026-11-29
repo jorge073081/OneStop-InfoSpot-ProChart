@@ -2387,13 +2387,6 @@ export default function App() {
   }, [drawings, wsOn]);
 
 
-  const wsPaneKey = (wsPanes || [])
-    .slice(0, wsLayout === 4 ? 4 : 2)
-    .map(function (p) {
-      return p.id + ":" + p.symbol + ":" + p.interval;
-    })
-    .join("|");
-
   // Fetch OHLCV for each visible workspace pane
   useEffect(() => {
     if (!wsOn) return undefined;
@@ -2425,13 +2418,19 @@ export default function App() {
     active.forEach(loadOne);
     const timer = window.setInterval(function () {
       active.forEach(loadOne);
-    }, 45 * 1000);
+    }, 30 * 1000);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [wsOn, wsLayout, wsPaneKey]);
+  }, [
+    wsOn,
+    wsLayout,
+    wsPanes.map(function (p) {
+      return p.id + ":" + p.symbol + ":" + p.interval;
+    }).join("|"),
+  ]);
 
 
 
@@ -2619,7 +2618,7 @@ export default function App() {
     // REST refresh keeps side panes honest; tape also patches last bar when on Coinbase
     pollTimer = window.setInterval(function () {
       loadSide(false);
-    }, 30 * 1000);
+    }, 20 * 1000);
 
     return () => {
       cancelled = true;
@@ -2656,7 +2655,7 @@ export default function App() {
     load(true);
     poll = window.setInterval(function () {
       load(false);
-    }, 30 * 1000);
+    }, 20 * 1000);
 
     return () => {
       cancelled = true;

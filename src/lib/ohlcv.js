@@ -233,6 +233,10 @@ async function fetchBinanceOHLCV(symbol, interval, limit) {
 
 // —— Traffic hardening: shared cache + in-flight dedupe (per browser tab) ——
 const OHLCV_TTL_MS = 20 * 1000;
+function ohlcvTtlMs() {
+  return keyFor("twelvedata") ? 8 * 1000 : OHLCV_TTL_MS;
+}
+
 const ohlcvCache = new Map(); // key -> { at, value }
 const ohlcvInflight = new Map(); // key -> Promise
 
@@ -299,13 +303,50 @@ const TD_INTERVAL = {
   "1w": "1week",
 };
 
-function toTwelveSymbol(symbol) {
+/**
+ * Universal internal symbols (BTCUSDT, BTC-USD, BTC/USD, eth)
+ * -> provider-specific forms.
+ */
+export function toProviderSymbol(symbol, provider) {
   let s = String(symbol || "BTCUSDT").toUpperCase().replace(/\s+/g, "");
-  if (s.endsWith("USDT")) return s.slice(0, -4) + "/USD";
-  if (s.endsWith("-USD")) return s.replace("-USD", "/USD");
-  if (s.endsWith("USD") && !s.includes("/")) return s.slice(0, -3) + "/USD";
-  if (s.includes("/")) return s;
-  return s + "/USD";
+  s = s.replace("-USDT", "USDT").replace("_", "");
+  // Extract base/quote
+  let base = s;
+  let quote = "USD";
+  if (s.includes("/")) {
+    const p = s.split("/");
+    base = p[0];
+    quote = p[1] || "USD";
+  } else if (s.includes("-")) {
+    const p = s.split("-");
+    base = p[0];
+    quote = p[1] || "USD";
+  } else if (s.endsWith("USDT")) {
+    base = s.slice(0, -4);
+    quote = "USDT";
+  } else if (s.endsWith("USD")) {
+    base = s.slice(0, -3);
+    quote = "USD";
+  }
+
+  if (provider === "twelvedata") {
+    // Twelve Data crypto pairs use BASE/QUOTE with USD not USDT typically
+    const q = quote === "USDT" ? "USD" : quote;
+    return base + "/" + q;
+  }
+  if (provider === "coinbase") {
+    const q = quote === "USDT" ? "USD" : quote;
+    return base + "-" + q;
+  }
+  if (provider === "binance") {
+    const q = quote === "USD" ? "USDT" : quote;
+    return base + q;
+  }
+  return base + "USDT";
+}
+
+function toTwelveSymbol(symbol) {
+  return toProviderSymbol(symbol, "twelvedata");
 }
 
 async function fetchTwelveDataOHLCV(symbol, interval, limit) {
@@ -319,19 +360,23 @@ async function fetchTwelveDataOHLCV(symbol, interval, limit) {
   url.searchParams.set("outputsize", String(Math.min(5000, Math.max(50, limit || 500))));
   url.searchParams.set("apikey", apiKey);
   url.searchParams.set("format", "JSON");
+  url.searchParams.set("timezone", "UTC");
   const res = await fetch(url.toString());
-  if (!res.ok) throw new Error("Twelve Data " + res.status);
+  if (!res.ok) throw new Error("Twelve Data HTTP " + res.status);
   const data = await res.json();
-  if (data.status === "error" || data.code) {
-    throw new Error(data.message || "Twelve Data error");
+  if (data.status === "error" || (data.code && !data.values)) {
+    throw new Error(data.message || data.status || "Twelve Data error for " + sym);
   }
   const values = data.values || [];
-  // Twelve Data returns newest first
   const bars = values
     .slice()
     .reverse()
     .map(function (row) {
-      const t = Math.floor(new Date(row.datetime.replace(" ", "T") + "Z").getTime() / 1000);
+      var dt = String(row.datetime || "").trim();
+      // "2024-01-15 14:30:00" as UTC
+      if (dt.indexOf("T") < 0) dt = dt.replace(" ", "T");
+      if (!/[zZ]|[+-]\d{2}:?\d{2}$/.test(dt)) dt = dt + "Z";
+      var t = Math.floor(new Date(dt).getTime() / 1000);
       return {
         time: t,
         open: parseFloat(row.open),
@@ -344,8 +389,30 @@ async function fetchTwelveDataOHLCV(symbol, interval, limit) {
     .filter(function (b) {
       return Number.isFinite(b.time) && Number.isFinite(b.close);
     });
-  if (!bars.length) throw new Error("Twelve Data empty");
+  if (!bars.length) throw new Error("Twelve Data empty for " + sym);
   return bars;
+}
+
+/** Live-ish last price from Twelve Data quote endpoint */
+export async function fetchTwelveDataQuote(symbol) {
+  const apiKey = keyFor("twelvedata");
+  if (!apiKey) throw new Error("No Twelve Data key");
+  const sym = toTwelveSymbol(symbol);
+  const url = new URL("https://api.twelvedata.com/quote");
+  url.searchParams.set("symbol", sym);
+  url.searchParams.set("apikey", apiKey);
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error("Twelve Data quote " + res.status);
+  const data = await res.json();
+  if (data.status === "error") throw new Error(data.message || "quote error");
+  const price = parseFloat(data.close || data.price || data.last);
+  if (!Number.isFinite(price)) throw new Error("No quote price");
+  return {
+    price: price,
+    symbol: sym,
+    datetime: data.datetime || null,
+    source: "twelvedata",
+  };
 }
 
 async function fetchOHLCVUncached(symbol, interval, limit) {
@@ -386,7 +453,7 @@ export async function fetchOHLCV(symbol, interval, limit) {
   const key = ohlcvKey(symbol, interval, limit);
   const now = Date.now();
   const hit = ohlcvCache.get(key);
-  if (hit && now - hit.at < OHLCV_TTL_MS) {
+  if (hit && now - hit.at < ohlcvTtlMs()) {
     return hit.value;
   }
   if (ohlcvInflight.has(key)) {

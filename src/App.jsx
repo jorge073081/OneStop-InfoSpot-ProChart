@@ -1613,6 +1613,33 @@ async function fetchSpotMark(symbol) {
 }
 
 
+
+const TEMPLATES_KEY = "chart_desk_draw_templates_v1";
+
+function loadDrawTemplates() {
+  try {
+    const raw = localStorage.getItem(TEMPLATES_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDrawTemplates(list) {
+  try {
+    localStorage.setItem(TEMPLATES_KEY, JSON.stringify(list.slice(0, 40)));
+  } catch {}
+}
+
+function cloneDrawingsWithNewIds(list) {
+  const ts = Date.now();
+  return (list || []).map(function (d, i) {
+    return Object.assign({}, d, { id: (d.type || "d") + "-tpl-" + ts + "-" + i });
+  });
+}
+
+
 export default function App() {
 
   const initial = useMemo(() => readParams(), []);
@@ -1836,6 +1863,11 @@ export default function App() {
   const [shareHint, setShareHint] = useState("");
   const [trendDraft, setTrendDraft] = useState(null);
   const [fitNonce, setFitNonce] = useState(0);
+  const [showPalette, setShowPalette] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [paletteIndex, setPaletteIndex] = useState(0);
+  const [drawTemplates, setDrawTemplates] = useState(() => loadDrawTemplates());
+  const paletteInputRef = useRef(null);
 
   const drawingsSymbolRef = useRef(symbol);
   useEffect(() => {
@@ -2736,6 +2768,26 @@ export default function App() {
   // Keyboard shortcuts (ignore when typing in inputs)
   useEffect(() => {
     const onKey = (e) => {
+      // Command palette: Ctrl+K / Cmd+K always available
+      if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        setShowPalette(function (v) {
+          return !v;
+        });
+        setPaletteQuery("");
+        setPaletteIndex(0);
+        return;
+      }
+
+      if (showPalette) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setShowPalette(false);
+          return;
+        }
+        return; // let palette handle arrows/enter in its own handler
+      }
+
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || (e.target && e.target.isContentEditable)) return;
 
@@ -2771,7 +2823,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [showPalette]);
 
 
 
@@ -2788,6 +2840,86 @@ export default function App() {
       if (patch.interval) setInterval(patch.interval);
     }
   };
+
+
+  const getFocusedDrawings = useCallback(() => {
+    if (wsOn && String(paneFocus).startsWith("p")) {
+      if (paneFocus === "p0") return drawings || [];
+      return wsDrawings[paneFocus] || [];
+    }
+    if (showCompare && paneFocus === "compare") return compareDrawings || [];
+    return drawings || [];
+  }, [wsOn, paneFocus, drawings, wsDrawings, showCompare, compareDrawings]);
+
+  const setFocusedDrawings = useCallback(
+    (updater) => {
+      const apply = (prev) =>
+        typeof updater === "function" ? updater(prev || []) : updater || [];
+      if (wsOn && String(paneFocus).startsWith("p")) {
+        if (paneFocus === "p0") {
+          setDrawings(apply);
+          return;
+        }
+        setWsDrawings((prev) => {
+          const next = apply(prev[paneFocus] || []);
+          return Object.assign({}, prev, { [paneFocus]: next });
+        });
+        return;
+      }
+      if (showCompare && paneFocus === "compare") {
+        setCompareDrawings(apply);
+        return;
+      }
+      setDrawings(apply);
+    },
+    [wsOn, paneFocus, showCompare]
+  );
+
+  const saveTemplateFromFocus = useCallback(
+    (name) => {
+      const list = getFocusedDrawings();
+      if (!list.length) return false;
+      const entry = {
+        id: "tpl-" + Date.now(),
+        name: name || "Template " + (drawTemplates.length + 1),
+        drawings: list.map(function (d) {
+          const copy = Object.assign({}, d);
+          delete copy.id;
+          return copy;
+        }),
+        at: new Date().toISOString(),
+      };
+      setDrawTemplates(function (prev) {
+        const next = [entry].concat(prev).slice(0, 40);
+        saveDrawTemplates(next);
+        return next;
+      });
+      return true;
+    },
+    [getFocusedDrawings, drawTemplates.length]
+  );
+
+  const applyTemplateToFocus = useCallback(
+    (tpl) => {
+      if (!tpl || !tpl.drawings) return;
+      const cloned = cloneDrawingsWithNewIds(tpl.drawings);
+      setFocusedDrawings(function (prev) {
+        return (prev || []).concat(cloned);
+      });
+    },
+    [setFocusedDrawings]
+  );
+
+  const deleteTemplate = useCallback((id) => {
+    setDrawTemplates(function (prev) {
+      const next = prev.filter(function (t) {
+        return t.id !== id;
+      });
+      saveDrawTemplates(next);
+      return next;
+    });
+  }, []);
+
 
   const pinSetupToChart = () => {
     if (!spotSetup || !spotSetup.side) return;
@@ -2820,6 +2952,235 @@ export default function App() {
     setShowSetupLevels(true);
     setPaneFocus("main");
   };
+
+
+  const paletteCommands = useMemo(() => {
+    const cmds = [];
+    cmds.push({
+      id: "fit",
+      label: "Fit chart",
+      hint: "F",
+      run: function () {
+        setFitNonce(function (n) {
+          return n + 1;
+        });
+      },
+    });
+    cmds.push({
+      id: "clear-draw",
+      label: "Clear drawings (focused pane)",
+      hint: "Trash",
+      run: function () {
+        setFocusedDrawings(function () {
+          return [];
+        });
+      },
+    });
+    cmds.push({
+      id: "save-tpl",
+      label: "Save drawing template from focused pane…",
+      hint: "Template",
+      run: function () {
+        const name = window.prompt(
+          "Template name",
+          "Levels " + displaySymbol(symbol)
+        );
+        if (name == null) return;
+        const ok = saveTemplateFromFocus(name.trim() || "Template");
+        if (!ok) window.alert("No drawings on the focused pane to save.");
+      },
+    });
+    drawTemplates.forEach(function (tpl) {
+      cmds.push({
+        id: "apply-" + tpl.id,
+        label: "Apply template: " + tpl.name,
+        hint: (tpl.drawings && tpl.drawings.length) + " items",
+        run: function () {
+          applyTemplateToFocus(tpl);
+        },
+      });
+      cmds.push({
+        id: "del-" + tpl.id,
+        label: "Delete template: " + tpl.name,
+        hint: "Remove",
+        run: function () {
+          deleteTemplate(tpl.id);
+        },
+      });
+    });
+    INTERVALS.forEach(function (iv, i) {
+      cmds.push({
+        id: "tf-" + iv.id,
+        label: "Timeframe " + iv.label,
+        hint: String(i + 1),
+        run: function () {
+          if (wsOn && String(paneFocus).startsWith("p") && paneFocus !== "p0") {
+            updateWsPane(paneFocus, { interval: iv.id });
+          } else {
+            setInterval(iv.id);
+          }
+        },
+      });
+    });
+    cmds.push({
+      id: "ws",
+      label: wsOn ? "Close multi-pane workspace" : "Open multi-pane workspace",
+      hint: "Workspace",
+      run: function () {
+        setWsOn(function (v) {
+          return !v;
+        });
+        if (!wsOn) {
+          setShowMultiTf(false);
+          setShowCompare(false);
+          setPaneFocus("p0");
+        } else {
+          setPaneFocus("main");
+        }
+      },
+    });
+    cmds.push({
+      id: "mtf",
+      label: showMultiTf ? "Close Multi-TF split" : "Open Multi-TF split",
+      hint: "Multi-TF",
+      run: function () {
+        setShowMultiTf(function (v) {
+          const next = !v;
+          if (next) {
+            setWsOn(false);
+            setShowCompare(false);
+            setPaneFocus("main");
+          }
+          return next;
+        });
+      },
+    });
+    cmds.push({
+      id: "cmp",
+      label: showCompare ? "Close Compare" : "Open Compare",
+      hint: "Compare",
+      run: function () {
+        setShowCompare(function (v) {
+          const next = !v;
+          if (next) {
+            setWsOn(false);
+            setShowMultiTf(false);
+          }
+          return next;
+        });
+      },
+    });
+    cmds.push({
+      id: "alerts",
+      label: alertsOn ? "Turn alerts off" : "Turn alerts on",
+      hint: "A",
+      run: function () {
+        setAlertsOn(function (v) {
+          return !v;
+        });
+      },
+    });
+    cmds.push({
+      id: "ov-clean",
+      label: "Overlays: Clean",
+      hint: "Preset",
+      run: function () {
+        applyOverlayPreset("clean");
+      },
+    });
+    cmds.push({
+      id: "ov-intra",
+      label: "Overlays: Intraday",
+      hint: "Preset",
+      run: function () {
+        applyOverlayPreset("intraday");
+      },
+    });
+    cmds.push({
+      id: "ov-scalp",
+      label: "Overlays: Scalp",
+      hint: "Preset",
+      run: function () {
+        applyOverlayPreset("scalp");
+      },
+    });
+    cmds.push({
+      id: "tool-hline",
+      label: "Tool: Horizontal line",
+      hint: "Draw",
+      run: function () {
+        setDrawTool("hline");
+      },
+    });
+    cmds.push({
+      id: "tool-trend",
+      label: "Tool: Trend line",
+      hint: "Draw",
+      run: function () {
+        setDrawTool("trend");
+      },
+    });
+    cmds.push({
+      id: "tool-eraser",
+      label: "Tool: Eraser",
+      hint: "Draw",
+      run: function () {
+        setDrawTool("eraser");
+      },
+    });
+    cmds.push({
+      id: "tool-none",
+      label: "Tool: Crosshair / navigate",
+      hint: "Esc",
+      run: function () {
+        setDrawTool("none");
+      },
+    });
+    return cmds;
+  }, [
+    drawTemplates,
+    wsOn,
+    showMultiTf,
+    showCompare,
+    alertsOn,
+    paneFocus,
+    setFocusedDrawings,
+    saveTemplateFromFocus,
+    applyTemplateToFocus,
+    deleteTemplate,
+  ]);
+
+  const paletteFiltered = useMemo(() => {
+    const q = paletteQuery.trim().toLowerCase();
+    if (!q) return paletteCommands;
+    return paletteCommands.filter(function (c) {
+      return (
+        c.label.toLowerCase().indexOf(q) >= 0 ||
+        (c.hint && String(c.hint).toLowerCase().indexOf(q) >= 0)
+      );
+    });
+  }, [paletteCommands, paletteQuery]);
+
+  useEffect(() => {
+    if (!showPalette) return;
+    setPaletteIndex(0);
+    const t = window.setTimeout(function () {
+      try {
+        paletteInputRef.current && paletteInputRef.current.focus();
+      } catch (_) {}
+    }, 30);
+    return () => window.clearTimeout(t);
+  }, [showPalette]);
+
+  const runPaletteCommand = (cmd) => {
+    if (!cmd) return;
+    try {
+      cmd.run();
+    } catch (_) {}
+    setShowPalette(false);
+    setPaletteQuery("");
+  };
+
 
   const last = bars[bars.length - 1];
   const sessionOverlay = useMemo(() => {
@@ -4876,8 +5237,94 @@ export default function App() {
               : status}
           </>
         )}
-        <span className="hint"> · F fit · Esc tool off · 1–7 TF · Double-click fit · $0 stack: LWC + Coinbase / Binance.US</span>
+        <span className="hint"> · Ctrl/⌘K palette · F fit · Esc · 1–7 TF · templates in palette · $0 stack: LWC + Coinbase / Binance.US</span>
       </footer>
+
+      {showPalette ? (
+        <div
+          className="palette-backdrop"
+          onClick={function () {
+            setShowPalette(false);
+          }}
+        >
+          <div
+            className="palette-modal"
+            onClick={function (e) {
+              e.stopPropagation();
+            }}
+            onKeyDown={function (e) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setPaletteIndex(function (i) {
+                  return Math.min(i + 1, Math.max(0, paletteFiltered.length - 1));
+                });
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setPaletteIndex(function (i) {
+                  return Math.max(i - 1, 0);
+                });
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                runPaletteCommand(paletteFiltered[paletteIndex]);
+              }
+            }}
+          >
+            <div className="palette-title">
+              Command palette
+              <span className="palette-focus-tag">
+                focus:{" "}
+                {wsOn && String(paneFocus).startsWith("p")
+                  ? "workspace " + paneFocus
+                  : showCompare && paneFocus === "compare"
+                    ? "compare"
+                    : "main"}
+              </span>
+            </div>
+            <input
+              ref={paletteInputRef}
+              className="palette-input"
+              value={paletteQuery}
+              placeholder="Type a command… (templates, TF, fit, workspace)"
+              onChange={function (e) {
+                setPaletteQuery(e.target.value);
+                setPaletteIndex(0);
+              }}
+            />
+            <div className="palette-list">
+              {paletteFiltered.length === 0 ? (
+                <div className="palette-empty">No matches</div>
+              ) : (
+                paletteFiltered.map(function (cmd, i) {
+                  return (
+                    <button
+                      key={cmd.id}
+                      type="button"
+                      className={
+                        "palette-item" + (i === paletteIndex ? " active" : "")
+                      }
+                      onMouseEnter={function () {
+                        setPaletteIndex(i);
+                      }}
+                      onClick={function () {
+                        runPaletteCommand(cmd);
+                      }}
+                    >
+                      <span>{cmd.label}</span>
+                      {cmd.hint ? (
+                        <span className="palette-hint">{cmd.hint}</span>
+                      ) : null}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+            <div className="palette-foot">
+              ↑↓ navigate · Enter run · Esc close · Ctrl/⌘ K toggle
+            </div>
+          </div>
+        </div>
+      ) : null}
+
     </div>
   );
 }

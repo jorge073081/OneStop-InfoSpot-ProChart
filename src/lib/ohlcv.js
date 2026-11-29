@@ -1,5 +1,14 @@
-const COINBASE = "https://api.exchange.coinbase.com";
+const COINBASE_V3 = "https://api.coinbase.com/api/v3/brokerage/market";
+const COINBASE_EX = "https://api.exchange.coinbase.com";
 const BINANCE_US = "https://api.binance.us/api/v3/klines";
+
+const CB_V3_GRANULARITY = {
+  "1m": { name: "ONE_MINUTE", sec: 60 },
+  "5m": { name: "FIVE_MINUTE", sec: 300 },
+  "15m": { name: "FIFTEEN_MINUTE", sec: 900 },
+  "1h": { name: "ONE_HOUR", sec: 3600 },
+  "1d": { name: "ONE_DAY", sec: 86400 },
+};
 
 const CB_GRANULARITY = {
   "1m": 60,
@@ -11,21 +20,72 @@ const CB_GRANULARITY = {
 };
 
 export function toCoinbaseProduct(symbol) {
-  const s = symbol.toUpperCase().trim();
+  const s = String(symbol || "BTCUSDT").toUpperCase().trim();
   if (s.includes("-")) return s;
   if (s.endsWith("USDT")) return s.slice(0, -4) + "-USD";
   if (s.endsWith("USD")) return s.slice(0, -3) + "-USD";
   return s + "-USD";
 }
 
+function toBinanceSymbol(symbol) {
+  let s = String(symbol || "BTCUSDT").toUpperCase().replace(/\s+/g, "");
+  if (s.endsWith("-USD")) s = s.replace("-USD", "USDT");
+  if (s.endsWith("-USDT")) s = s.replace("-USDT", "USDT");
+  if (!s.endsWith("USDT") && !s.endsWith("USD")) s = s + "USDT";
+  return s.replace("USDUSDT", "USDT");
+}
+
 async function fetchCoinbaseOHLCV(symbol, interval, limit = 300) {
+  const product = toCoinbaseProduct(symbol);
+  const g3 = CB_V3_GRANULARITY[interval];
+  if (g3) {
+    try {
+      const end = Math.floor(Date.now() / 1000);
+      const start = end - g3.sec * Math.min(300, limit || 300);
+      const url3 =
+        COINBASE_V3 +
+        "/products/" +
+        encodeURIComponent(product) +
+        "/candles?start=" +
+        start +
+        "&end=" +
+        end +
+        "&granularity=" +
+        g3.name;
+      const res3 = await fetch(url3);
+      if (res3.ok) {
+        const data3 = await res3.json();
+        const raw3 = data3 && data3.candles;
+        if (Array.isArray(raw3) && raw3.length) {
+          return raw3
+            .slice(0, limit)
+            .reverse()
+            .map(function (k) {
+              return {
+                time: Number(k.start),
+                low: parseFloat(k.low),
+                high: parseFloat(k.high),
+                open: parseFloat(k.open),
+                close: parseFloat(k.close),
+                volume: parseFloat(k.volume),
+              };
+            });
+        }
+      }
+    } catch (_) {}
+  }
+
   if (interval === "4h" || interval === "1w") {
     throw new Error("Use Binance.US for 4h/1w");
   }
   const granularity = CB_GRANULARITY[interval];
   if (!granularity) throw new Error("Unsupported interval");
-  const product = toCoinbaseProduct(symbol);
-  const url = COINBASE + "/products/" + product + "/candles?granularity=" + granularity;
+  const url =
+    COINBASE_EX +
+    "/products/" +
+    encodeURIComponent(product) +
+    "/candles?granularity=" +
+    granularity;
   const res = await fetch(url);
   if (!res.ok) throw new Error("Coinbase " + res.status);
   const raw = await res.json();
@@ -47,7 +107,7 @@ async function fetchCoinbaseOHLCV(symbol, interval, limit = 300) {
 
 async function fetchBinanceOHLCV(symbol, interval, limit) {
   const url = new URL(BINANCE_US);
-  url.searchParams.set("symbol", symbol);
+  url.searchParams.set("symbol", toBinanceSymbol(symbol));
   url.searchParams.set("interval", interval);
   url.searchParams.set("limit", String(Math.min(1000, Math.max(50, limit || 500))));
   const res = await fetch(url.toString());
@@ -94,22 +154,23 @@ async function fetchViaProxy(symbol, interval, limit) {
 }
 
 async function fetchOHLCVUncached(symbol, interval, limit) {
-  // Prefer shared Vercel edge cache so many users share one upstream pull
+  // 1. Try direct Coinbase from browser first (avoids cloud IP blocks & supports v3 listings like ONDO)
+  try {
+    const bars = await fetchCoinbaseOHLCV(symbol, interval || "1d", 300);
+    return { bars: bars, source: "coinbase" };
+  } catch (_) {}
+
+  // 2. Try shared Vercel edge cache
   try {
     return await fetchViaProxy(symbol, interval, limit);
   } catch (_) {
-    // Local/dev or API cold failure — fall back to direct public APIs
-    try {
-      const bars = await fetchCoinbaseOHLCV(symbol, interval || "1d", 300);
-      return { bars: bars, source: "coinbase" };
-    } catch (e) {
-      const bars = await fetchBinanceOHLCV(
-        symbol,
-        interval || "1d",
-        limit || 500
-      );
-      return { bars: bars, source: "binance" };
-    }
+    // 3. Final fallback to direct Binance.US
+    const bars = await fetchBinanceOHLCV(
+      symbol,
+      interval || "1d",
+      limit || 500
+    );
+    return { bars: bars, source: "binance" };
   }
 }
 

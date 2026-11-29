@@ -11,6 +11,7 @@ import {
   saveStoredApiKeys,
   parseKeyInput,
   activeKeyProviders,
+  fetchTwelveDataQuote,
 } from "./lib/ohlcv.js";
 import { INTERVALS, displaySymbol, normalizeSymbol } from "./lib/symbols.js";
 
@@ -2113,6 +2114,36 @@ export default function App() {
   const [showSessions, setShowSessions] = useState(false);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
+  const [showKeysPanel, setShowKeysPanel] = useState(false);
+  const [userKeys, setUserKeys] = useState(function () {
+    try {
+      const raw = localStorage.getItem("chart_desk_user_api_keys_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      const base = Array.isArray(arr) ? arr.slice(0, 4) : [];
+      while (base.length < 4) {
+        base.push({
+          provider:
+            base.length === 0
+              ? "coinbase"
+              : base.length === 1
+                ? "binance"
+                : base.length === 2
+                  ? "coingecko"
+                  : "custom",
+          value: "",
+          label: "",
+        });
+      }
+      return base.slice(0, 4);
+    } catch (e) {
+      return [
+        { provider: "coinbase", value: "", label: "" },
+        { provider: "binance", value: "", label: "" },
+        { provider: "coingecko", value: "", label: "" },
+        { provider: "custom", value: "", label: "" },
+      ];
+    }
+  });
   const [replayOn, setReplayOn] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
   const fullBarsRef = useRef([]);
@@ -2724,29 +2755,60 @@ export default function App() {
   // Multi-asset compare pane — same interval, second symbol
   useEffect(() => {
 
-    // License-minded gate: free public WS only after ProChart login.
-    // If user has API keys, prefer keyed REST polling (staggered) instead.
+    // Free public WS only after ProChart login.
+    // API keys -> REST poll (Twelve Data quote for live-ish last price).
     if (!isPublicModeUnlocked()) {
       if (hasAnyUserApiKey()) {
-        setLiveState("● KEYS (REST)");
+        setLiveState("● KEYS…");
         let cancelled = false;
-        const providers = activeKeyProviders();
-        let pi = 0;
-        const tick = async function () {
+        let n = 0;
+        const fullRefresh = async function () {
           if (cancelled) return;
           try {
             const { bars: data, source } = await fetchOHLCV(symbol, interval, 300);
-            if (cancelled || !data || !data.length) return;
+            if (cancelled || !data || !data.length) {
+              if (!cancelled) setLiveState("Key feed: no bars");
+              return;
+            }
             setBars(data);
-            setDataSourceLabel(source || providers[pi % providers.length] || "keys");
-            setLiveState("● " + String(source || "KEYS").toUpperCase());
+            setDataSourceLabel(source || "keys");
+            setLiveState("● " + String(source || "KEYS").toUpperCase() + " (REST)");
           } catch (e) {
-            if (!cancelled) setLiveState("Key feed error");
+            if (!cancelled)
+              setLiveState(
+                "Key error: " + ((e && e.message) || "failed").slice(0, 48)
+              );
           }
-          pi++;
         };
-        tick();
-        const timer = window.setInterval(tick, 15000 + (providers.length > 1 ? 3000 : 0));
+        const quoteTick = async function () {
+          if (cancelled) return;
+          n++;
+          // Full OHLCV every ~4th tick; quote between for live price
+          if (n % 4 === 1) {
+            await fullRefresh();
+            return;
+          }
+          try {
+            const q = await fetchTwelveDataQuote(symbol);
+            if (cancelled || !q || !Number.isFinite(q.price)) return;
+            setBars(function (prev) {
+              if (!prev || !prev.length) return prev;
+              const next = prev.slice();
+              const last = Object.assign({}, next[next.length - 1]);
+              last.close = q.price;
+              last.high = Math.max(last.high, q.price);
+              last.low = Math.min(last.low, q.price);
+              next[next.length - 1] = last;
+              return next;
+            });
+            setLiveState("● TWELVEDATA (live quote)");
+            setDataSourceLabel("twelvedata");
+          } catch (_) {
+            // quote optional; full refresh will retry
+          }
+        };
+        fullRefresh();
+        const timer = window.setInterval(quoteTick, 8000);
         return function () {
           cancelled = true;
           window.clearInterval(timer);

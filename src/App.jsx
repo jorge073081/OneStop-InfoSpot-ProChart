@@ -266,7 +266,22 @@ const TOOL_GROUPS = [
         </svg>
       ),
     },
+  ],,
+
+  [
+    {
+      id: "eraser",
+      label: "Eraser (click near a drawing)",
+      icon: (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M7 21h10" />
+          <path d="M5 13l6-6 6 6-3 3H8l-3-3z" />
+          <path d="M11 7l4 4" />
+        </svg>
+      ),
+    },
   ],
+
 ];
 
 
@@ -2011,6 +2026,21 @@ export default function App() {
       );
     } catch {}
   }, [wsDrawings, paneFocus, wsOn, wsPanes]);
+
+
+  // Pane 0 (main-linked) shares drawings with the main chart
+  useEffect(() => {
+    if (!wsOn) return;
+    setWsDrawings((prev) => {
+      const cur = prev.p0;
+      // Avoid loop: only update if different length/ids
+      const mainIds = (drawings || []).map((d) => d.id).join(",");
+      const curIds = (cur || []).map((d) => d.id).join(",");
+      if (mainIds === curIds) return prev;
+      return Object.assign({}, prev, { p0: drawings.slice() });
+    });
+  }, [drawings, wsOn]);
+
 
   // Fetch OHLCV for each visible workspace pane
   useEffect(() => {
@@ -4455,8 +4485,24 @@ export default function App() {
             aria-label="Clear All Drawings"
             className="tool-btn danger"
             onClick={() => {
-              setDrawings([]);
-              setTrendDraft(null);
+              if (wsOn && String(paneFocus).startsWith("p")) {
+                if (paneFocus === "p0") {
+                  setDrawings([]);
+                  setTrendDraft(null);
+                }
+                setWsDrawings(function (prev) {
+                  return Object.assign({}, prev, { [paneFocus]: [] });
+                });
+                setWsDrafts(function (prev) {
+                  return Object.assign({}, prev, { [paneFocus]: null });
+                });
+              } else if (showCompare && paneFocus === "compare") {
+                setCompareDrawings([]);
+                setCompareTrendDraft(null);
+              } else {
+                setDrawings([]);
+                setTrendDraft(null);
+              }
             }}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -4542,12 +4588,53 @@ export default function App() {
                           showStoch={showStoch}
                           showAtr={showAtr}
                           drawTool={focused ? drawTool : "none"}
-                          drawings={wsDrawings[p.id] || []}
+                          drawings={p.id === "p0" ? drawings : wsDrawings[p.id] || []}
                           onAddDrawing={function (d) {
+                            if (p.id === "p0") {
+                              setDrawings(function (prev) {
+                                return prev.concat([d]);
+                              });
+                              return;
+                            }
                             setWsDrawings(function (prev) {
                               const cur = prev[p.id] || [];
                               return Object.assign({}, prev, {
                                 [p.id]: cur.concat([d]),
+                              });
+                            });
+                          }}
+                          onRemoveNear={function (pt) {
+                            const removeFrom = function (list) {
+                              if (!list || !list.length) return list || [];
+                              let best = null;
+                              let bestScore = Infinity;
+                              for (let i = 0; i < list.length; i++) {
+                                const d = list[i];
+                                let score = Infinity;
+                                if (d.price != null && pt.price != null) {
+                                  score = Math.abs(d.price - pt.price) / Math.max(Math.abs(pt.price), 1e-9);
+                                } else if (d.t1 != null && pt.time != null) {
+                                  score = Math.abs(d.t1 - pt.time) / 86400;
+                                } else if (d.time != null && pt.time != null) {
+                                  score = Math.abs(d.time - pt.time) / 86400;
+                                }
+                                if (score < bestScore) {
+                                  bestScore = score;
+                                  best = d.id;
+                                }
+                              }
+                              if (best == null || bestScore > 0.01) return list;
+                              return list.filter(function (d) {
+                                return d.id !== best;
+                              });
+                            };
+                            if (p.id === "p0") {
+                              setDrawings(removeFrom);
+                              return;
+                            }
+                            setWsDrawings(function (prev) {
+                              return Object.assign({}, prev, {
+                                [p.id]: removeFrom(prev[p.id] || []),
                               });
                             });
                           }}
@@ -4680,6 +4767,30 @@ export default function App() {
               drawTool={paneFocus === "main" ? drawTool : "none"}
               drawings={showSessions ? drawings.concat(sessionOverlay) : drawings}
               onAddDrawing={(d) => setDrawings((prev) => [...prev, d])}
+              onRemoveNear={(pt) => {
+                setDrawings((list) => {
+                  if (!list || !list.length) return list || [];
+                  let best = null;
+                  let bestScore = Infinity;
+                  for (let i = 0; i < list.length; i++) {
+                    const d = list[i];
+                    let score = Infinity;
+                    if (d.price != null && pt.price != null) {
+                      score = Math.abs(d.price - pt.price) / Math.max(Math.abs(pt.price), 1e-9);
+                    } else if (d.time != null && pt.time != null) {
+                      score = Math.abs(d.time - pt.time) / 86400;
+                    } else if (d.t1 != null && pt.time != null) {
+                      score = Math.abs(d.t1 - pt.time) / 86400;
+                    }
+                    if (score < bestScore) {
+                      bestScore = score;
+                      best = d.id;
+                    }
+                  }
+                  if (best == null || bestScore > 0.01) return list;
+                  return list.filter((d) => d.id !== best);
+                });
+              }}
               trendDraft={trendDraft}
               onTrendDraft={setTrendDraft}
               overlayLevels={chartOverlays}

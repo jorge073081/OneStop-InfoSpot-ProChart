@@ -262,3 +262,82 @@ export function macd(bars, fast, slow, signal) {
   }
   return { macdLine: macdLine, signal: sig, hist: hist };
 }
+
+
+export function stoch(bars, kPeriod, dPeriod) {
+  kPeriod = kPeriod || 14;
+  dPeriod = dPeriod || 3;
+  const kLine = [];
+  for (let i = 0; i < bars.length; i++) {
+    if (i < kPeriod - 1) continue;
+    let hi = bars[i - kPeriod + 1].high;
+    let lo = bars[i - kPeriod + 1].low;
+    for (let j = i - kPeriod + 2; j <= i; j++) {
+      if (bars[j].high > hi) hi = bars[j].high;
+      if (bars[j].low < lo) lo = bars[j].low;
+    }
+    const range = hi - lo;
+    const k = range === 0 ? 50 : ((bars[i].close - lo) / range) * 100;
+    kLine.push({ time: bars[i].time, value: k });
+  }
+  const dLine = [];
+  for (let i = 0; i < kLine.length; i++) {
+    if (i < dPeriod - 1) continue;
+    let s = 0;
+    for (let j = i - dPeriod + 1; j <= i; j++) s += kLine[j].value;
+    dLine.push({ time: kLine[i].time, value: s / dPeriod });
+  }
+  return { k: kLine, d: dLine };
+}
+
+export function atr(bars, period) {
+  period = period || 14;
+  const out = [];
+  if (!bars || bars.length < 2) return out;
+  const trs = [];
+  for (let i = 0; i < bars.length; i++) {
+    if (i === 0) {
+      trs.push(bars[i].high - bars[i].low);
+      continue;
+    }
+    const tr = Math.max(
+      bars[i].high - bars[i].low,
+      Math.abs(bars[i].high - bars[i - 1].close),
+      Math.abs(bars[i].low - bars[i - 1].close)
+    );
+    trs.push(tr);
+  }
+  let sum = 0;
+  for (let i = 0; i < trs.length; i++) {
+    sum += trs[i];
+    if (i >= period) sum -= trs[i - period];
+    if (i >= period - 1) {
+      out.push({ time: bars[i].time, value: sum / period });
+    }
+  }
+  return out;
+}
+
+export function vwap(bars) {
+  const out = [];
+  if (!bars || !bars.length) return out;
+  let cumPV = 0;
+  let cumV = 0;
+  let dayKey = null;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    const key = new Date(b.time * 1000).toISOString().slice(0, 10);
+    if (key !== dayKey) {
+      dayKey = key;
+      cumPV = 0;
+      cumV = 0;
+    }
+    const typical = (b.high + b.low + b.close) / 3;
+    const vol = b.volume || 0;
+    cumPV += typical * vol;
+    cumV += vol;
+    const val = cumV > 0 ? cumPV / cumV : typical;
+    out.push({ time: b.time, value: val });
+  }
+  return out;
+}

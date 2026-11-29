@@ -6,12 +6,6 @@ import {
   toCoinbaseProduct,
   isPublicModeUnlocked,
   setPublicModeUnlocked,
-  hasAnyUserApiKey,
-  getStoredApiKeys,
-  saveStoredApiKeys,
-  parseKeyInput,
-  activeKeyProviders,
-  fetchTwelveDataQuote,
 } from "./lib/ohlcv.js";
 import { INTERVALS, displaySymbol, normalizeSymbol } from "./lib/symbols.js";
 
@@ -2005,25 +1999,6 @@ export default function App() {
   const [loginUser, setLoginUser] = useState("");
   const [loginPass, setLoginPass] = useState("");
   const [loginError, setLoginError] = useState("");
-  const [showKeysPanel, setShowKeysPanel] = useState(false);
-  const [userKeys, setUserKeys] = useState(function () {
-    const stored = getStoredApiKeys();
-    const defaults = [
-      { provider: "coinbase", value: "" },
-      { provider: "twelvedata", value: "" },
-      { provider: "coingecko", value: "" },
-      { provider: "custom", value: "" },
-    ];
-    return defaults.map(function (d, i) {
-      return stored[i]
-        ? {
-            provider: stored[i].provider || d.provider,
-            value: stored[i].value || "",
-          }
-        : d;
-    });
-  });
-  const [dataSourceLabel, setDataSourceLabel] = useState("");
 
 
   const initial = useMemo(() => readParams(), []);
@@ -2041,18 +2016,7 @@ export default function App() {
     setAuthReady(true);
   }, []);
 
-  useEffect(function () {
-    saveStoredApiKeys(userKeys);
-  }, [userKeys]);
-
-  const hasKeyInState = (userKeys || []).some(function (k) {
-    if (!k || !k.value) return false;
-    var v = String(k.value).trim();
-    if (!v) return false;
-    // Accept raw key or Name "key" / Name=key formats
-    return v.length >= 4;
-  });
-  const canUseApp = publicMode || hasKeyInState || hasAnyUserApiKey();
+  const canUseApp = publicMode;
   const [liveLagMs, setLiveLagMs] = useState(null);
   const lagSamplesRef = useRef([]);
   const lagUiAtRef = useRef(0);
@@ -2725,68 +2689,12 @@ export default function App() {
   // Multi-asset compare pane — same interval, second symbol
   useEffect(() => {
 
-    // Free public WS only after ProChart login.
-    // API keys -> REST poll (Twelve Data quote for live-ish last price).
+    // Public feeds require ProChart login (client-side gate).
     if (!isPublicModeUnlocked()) {
-      if (hasAnyUserApiKey()) {
-        setLiveState("● KEYS…");
-        let cancelled = false;
-        let n = 0;
-        const fullRefresh = async function () {
-          if (cancelled) return;
-          try {
-            const { bars: data, source } = await fetchOHLCV(symbol, interval, 300);
-            if (cancelled || !data || !data.length) {
-              if (!cancelled) setLiveState("Key feed: no bars");
-              return;
-            }
-            setBars(data);
-            setDataSourceLabel(source || "keys");
-            setLiveState("● " + String(source || "KEYS").toUpperCase() + " (REST)");
-          } catch (e) {
-            if (!cancelled)
-              setLiveState(
-                "Key error: " + ((e && e.message) || "failed").slice(0, 48)
-              );
-          }
-        };
-        const quoteTick = async function () {
-          if (cancelled) return;
-          n++;
-          // Full OHLCV every ~4th tick; quote between for live price
-          if (n % 4 === 1) {
-            await fullRefresh();
-            return;
-          }
-          try {
-            const q = await fetchTwelveDataQuote(symbol);
-            if (cancelled || !q || !Number.isFinite(q.price)) return;
-            setBars(function (prev) {
-              if (!prev || !prev.length) return prev;
-              const next = prev.slice();
-              const last = Object.assign({}, next[next.length - 1]);
-              last.close = q.price;
-              last.high = Math.max(last.high, q.price);
-              last.low = Math.min(last.low, q.price);
-              next[next.length - 1] = last;
-              return next;
-            });
-            setLiveState("● TWELVEDATA (live quote)");
-            setDataSourceLabel("twelvedata");
-          } catch (_) {
-            // quote optional; full refresh will retry
-          }
-        };
-        fullRefresh();
-        const timer = window.setInterval(quoteTick, 8000);
-        return function () {
-          cancelled = true;
-          window.clearInterval(timer);
-        };
-      }
-      setLiveState("Login or add API keys");
+      setLiveState("Login required");
       return undefined;
     }
+
 
     if (!showCompare) return undefined;
     let cancelled = false;
@@ -3063,7 +2971,7 @@ export default function App() {
             })
           );
         } catch (_) {}
-        setLiveState("● LIVE (Coinbase)"); setDataSourceLabel("coinbase");
+        setLiveState("● LIVE (Coinbase)");
         // Coinbase may drop idle sockets; lightweight heartbeat subscribe refresh
         heartbeatTimer = window.setInterval(function () {
           if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -3140,7 +3048,7 @@ export default function App() {
       ws.onopen = () => {
         if (isCancelled) return;
         attempt = 0;
-        setLiveState("● LIVE (Binance.US)"); setDataSourceLabel("binance");
+        setLiveState("● LIVE (Binance.US)");
       };
 
       ws.onmessage = (event) => {
@@ -4025,17 +3933,17 @@ export default function App() {
     );
   }
 
+
   if (!canUseApp) {
     return (
       <div className="app auth-screen">
         <div className="auth-card">
           <div className="auth-brand">OneStop-InfoSpot ProChart</div>
           <p className="auth-note">
-            Free public Coinbase/Binance sockets require login. Or add your own API
-            keys (Twelve Data, Coinbase, CoinGecko, custom) — data stays in your
-            browser.
+            Private access. Sign in to use free public Coinbase / Binance.US
+            chart feeds in this browser.
           </p>
-          <div className="auth-label">Public feeds login</div>
+          <div className="auth-label">Login</div>
           <input
             className="auth-input"
             placeholder="Username"
@@ -4071,89 +3979,11 @@ export default function App() {
               }
             }}
           >
-            Unlock public feeds
+            Sign in
           </button>
-          <div className="auth-divider">or</div>
-          <button
-            type="button"
-            className="interval-btn"
-            style={{ width: "100%" }}
-            onClick={function () {
-              setShowKeysPanel(true);
-            }}
-          >
-            Enter API keys
-          </button>
-          {showKeysPanel ? (
-            <div className="auth-keys">
-              <p className="auth-note">
-                Format examples (paste in the value box):
-                <br />
-                <code>TwelveData_api_key "YOUR_KEY_HERE"</code>
-                <br />
-                <code>COINBASE_KEY=your_key</code>
-                <br />
-                or just the raw key string.
-              </p>
-              {userKeys.map(function (slot, idx) {
-                return (
-                  <div key={idx} className="keys-row">
-                    <select
-                      value={slot.provider}
-                      onChange={function (e) {
-                        const v = e.target.value;
-                        setUserKeys(function (prev) {
-                          const n = prev.slice();
-                          n[idx] = Object.assign({}, n[idx], { provider: v });
-                          return n;
-                        });
-                      }}
-                    >
-                      <option value="coinbase">Coinbase</option>
-                      <option value="twelvedata">Twelve Data</option>
-                      <option value="coingecko">CoinGecko</option>
-                      <option value="custom">Custom</option>
-                    </select>
-                    <input
-                      type="password"
-                      placeholder='e.g. TwelveData_api_key "abc123"'
-                      value={slot.value}
-                      onChange={function (e) {
-                        const v = e.target.value;
-                        setUserKeys(function (prev) {
-                          const n = prev.slice();
-                          n[idx] = Object.assign({}, n[idx], { value: v });
-                          return n;
-                        });
-                      }}
-                    />
-                  </div>
-                );
-              })}
-              <button
-                type="button"
-                className="interval-btn active"
-                style={{ width: "100%", marginTop: 8 }}
-                onClick={function () {
-                  saveStoredApiKeys(userKeys);
-                  var ok = (userKeys || []).some(function (k) {
-                    return k && String(k.value || "").trim().length >= 4;
-                  });
-                  if (ok) {
-                    setShowKeysPanel(false);
-                    setLoginError("");
-                  } else {
-                    setLoginError("Paste at least one valid API key (4+ characters)");
-                  }
-                }}
-              >
-                Save keys &amp; continue
-              </button>
-            </div>
-          ) : null}
           <p className="auth-foot">
-            Client-side gate only — not bank-grade auth. Review each provider&apos;s
-            terms. Not affiliated with Coinbase, Binance, Twelve Data, or CoinGecko.
+            Client-side gate only (not bank-grade security). Data from public
+            exchange feeds. Not affiliated with Coinbase or Binance.
           </p>
         </div>
       </div>
@@ -5324,7 +5154,7 @@ return (
 
                     <button
             type="button"
-            className={"interval-btn" + (showKeysPanel ? " active" : "")}
+            className={"interval-btn" + (false ? " active" : "")}
             title="Your API keys (stored only in this browser)"
             onClick={function () {
               setShowKeysPanel(function (v) {
@@ -5333,6 +5163,17 @@ return (
             }}
           >
             Keys
+          </button>
+          <button
+            type="button"
+            className="interval-btn"
+            title="Sign out"
+            onClick={function () {
+              setPublicModeUnlocked(false);
+              setPublicMode(false);
+            }}
+          >
+            Sign out
           </button>
 <button
             type="button"
@@ -6105,93 +5946,7 @@ return (
       </footer>
 
       
-      {showKeysPanel ? (
-        <div
-          className="keys-panel-backdrop"
-          onClick={function () {
-            setShowKeysPanel(false);
-          }}
-        >
-          <div
-            className="keys-panel-modal"
-            onClick={function (e) {
-              e.stopPropagation();
-            }}
-          >
-            <div className="keys-panel-title">Your API keys (max 4)</div>
-            <p className="keys-panel-note">
-              Stored only in this browser (localStorage). Never uploaded to our server.
-              Used for your REST requests only. Public WebSocket streams stay public.
-              Leave blank to use free public endpoints.
-            </p>
-            {(userKeys || []).map(function (slot, idx) {
-              return (
-                <div key={idx} className="keys-row">
-                  <select
-                    value={slot.provider}
-                    onChange={function (e) {
-                      const v = e.target.value;
-                      setUserKeys(function (prev) {
-                        const next = prev.slice();
-                        next[idx] = Object.assign({}, next[idx], { provider: v });
-                        return next;
-                      });
-                    }}
-                  >
-                    <option value="coinbase">Coinbase</option>
-                    <option value="binance">Binance.US</option>
-                    <option value="coingecko">CoinGecko</option>
-                    <option value="custom">Custom</option>
-                  </select>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    placeholder="API key (optional)"
-                    value={slot.value || ""}
-                    onChange={function (e) {
-                      const v = e.target.value;
-                      setUserKeys(function (prev) {
-                        const next = prev.slice();
-                        next[idx] = Object.assign({}, next[idx], { value: v });
-                        return next;
-                      });
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="interval-btn"
-                    title="Clear slot"
-                    onClick={function () {
-                      setUserKeys(function (prev) {
-                        const next = prev.slice();
-                        next[idx] = Object.assign({}, next[idx], { value: "" });
-                        return next;
-                      });
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
-              );
-            })}
-            <p className="keys-panel-note">
-              Review each venue&apos;s terms. Coinbase Market Data Terms limit
-              multi-user redistribution of their market data without written consent.
-            </p>
-            <div className="keys-panel-actions">
-              <button
-                type="button"
-                className="interval-btn active"
-                onClick={function () {
-                  setShowKeysPanel(false);
-                }}
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      
 
 {showPalette ? (
         <div

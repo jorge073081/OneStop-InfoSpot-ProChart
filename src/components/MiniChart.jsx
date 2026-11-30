@@ -35,6 +35,7 @@ export default function MiniChart({ bars, label }) {
     });
 
     const series = chart.addCandlestickSeries({
+      priceFormat: { type: "price", precision: 5, minMove: 0.00001 },
       upColor: "#39FF14",
       downColor: "#FF073A",
       borderVisible: false,

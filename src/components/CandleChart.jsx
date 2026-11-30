@@ -28,11 +28,22 @@ const COLORS = {
   draw: "#22d3ee",
 };
 
+function priceFormatFor(price) {
+  const p = Math.abs(Number(price)) || 0;
+  if (p >= 1000) return { type: "price", precision: 2, minMove: 0.01 };
+  if (p >= 100) return { type: "price", precision: 3, minMove: 0.001 };
+  if (p >= 1) return { type: "price", precision: 4, minMove: 0.0001 };
+  if (p >= 0.1) return { type: "price", precision: 5, minMove: 0.00001 };
+  if (p >= 0.01) return { type: "price", precision: 6, minMove: 0.000001 };
+  if (p >= 0.001) return { type: "price", precision: 7, minMove: 0.0000001 };
+  return { type: "price", precision: 8, minMove: 0.00000001 };
+}
+
 function formatPriceAxis(v) {
   if (v == null || !Number.isFinite(Number(v))) return "—";
   const n = Number(v);
-  // Always show 5 decimals on axis-style labels (user request)
-  return n.toFixed(5);
+  const fmt = priceFormatFor(n);
+  return n.toFixed(fmt.precision);
 }
 
 
@@ -527,11 +538,7 @@ export default function CandleChart({
       borderDownColor: COLORS.down,
       wickUpColor: COLORS.up,
       wickDownColor: COLORS.down,
-      priceFormat: {
-        type: "price",
-        precision: 5,
-        minMove: 0.00001,
-      },
+      priceFormat: priceFormatFor(1),
     });
 
     priceChart.subscribeCrosshairMove((param) => {
@@ -1006,10 +1013,11 @@ export default function CandleChart({
     if (s.datasetKey !== currentKey) {
       isRestoringRef.current = true;
       s.candle.setData(buildPaddedCandles(bars));
-      // Keep 5 decimal places on the right price scale
       try {
+        var lastPx =
+          bars && bars.length ? bars[bars.length - 1].close : 1;
         s.candle.applyOptions({
-          priceFormat: { type: "price", precision: 5, minMove: 0.00001 },
+          priceFormat: priceFormatFor(lastPx),
         });
       } catch (_) {}
 

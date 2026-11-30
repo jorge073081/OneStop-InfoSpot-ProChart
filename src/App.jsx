@@ -2244,6 +2244,13 @@ export default function App() {
       return false;
     }
   });
+  const [alertsRespectMacro, setAlertsRespectMacro] = useState(() => {
+    try {
+      return localStorage.getItem("chart_desk_alerts_macro") !== "0";
+    } catch {
+      return true;
+    }
+  });
   const [alertLog, setAlertLog] = useState([]);
   const [alertFlash, setAlertFlash] = useState(false);
   const alertFlashTimer = useRef(null);
@@ -2258,22 +2265,53 @@ export default function App() {
 
   
 
-  // Watchlist live marks (public tickers; gentle poll)
+    // Watchlist marks: enrich API first, then public spot
   useEffect(() => {
     if (!watchlist.length) return undefined;
     let cancelled = false;
-
     const run = async () => {
       const next = {};
       for (let i = 0; i < watchlist.length; i++) {
         if (cancelled) return;
         const sym = watchlist[i];
+        let mark = null;
         try {
-          const mark = await fetchSpotMark(sym);
-          if (mark) next[sym] = mark;
+          const res = await fetch(
+            "/api/enrich?symbol=" + encodeURIComponent(sym)
+          );
+          if (res.ok) {
+            const en = await res.json();
+            const price =
+              (en.twelvedata && en.twelvedata.price) ||
+              (en.coingecko && en.coingecko.price) ||
+              null;
+            const changePct =
+              en.coingecko && en.coingecko.change24h != null
+                ? en.coingecko.change24h
+                : en.twelvedata && en.twelvedata.percentChange != null
+                  ? en.twelvedata.percentChange
+                  : null;
+            if (price != null && Number.isFinite(Number(price))) {
+              mark = {
+                price: Number(price),
+                changePct: changePct != null ? Number(changePct) : null,
+                source:
+                  (en.twelvedata && en.twelvedata.price != null && "twelvedata") ||
+                  (en.coingecko && "coingecko") ||
+                  "enrich",
+                rank: en.coingecko && en.coingecko.rank,
+              };
+            }
+          }
         } catch (_) {}
+        if (!mark) {
+          try {
+            mark = await fetchSpotMark(sym);
+          } catch (_) {}
+        }
+        if (mark) next[sym] = mark;
         await new Promise(function (r) {
-          window.setTimeout(r, 120);
+          window.setTimeout(r, 280);
         });
       }
       if (!cancelled && Object.keys(next).length) {
@@ -2282,15 +2320,13 @@ export default function App() {
         });
       }
     };
-
     run();
-    const timer = window.setInterval(run, 25 * 1000);
+    const timer = window.setInterval(run, 45 * 1000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
   }, [watchlist]);
-
 
 
   useEffect(() => {

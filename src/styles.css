@@ -44,13 +44,26 @@ select {
 /* —— Compact top bar —— */
 .topbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px 6px;
+  gap: 4px;
   padding: 4px 8px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
-  row-gap: 4px;
+  overflow-x: auto;
+}
+.topbar > * {
+  flex-shrink: 0;
+}
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+}
+.topbar .interval-btn {
+  margin: 0;
 }
 
 .brand {
@@ -69,7 +82,7 @@ select {
 }
 
 .symbol-form input {
-  background: #0b0e11;
+  background: #061022;
   border: 1px solid var(--border);
   color: var(--text);
   border-radius: 6px;

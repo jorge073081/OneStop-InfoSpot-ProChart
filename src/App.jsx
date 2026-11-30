@@ -2299,6 +2299,15 @@ export default function App() {
     } catch {}
   }, [alertsOn]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "chart_desk_alerts_macro",
+        alertsRespectMacro ? "1" : "0"
+      );
+    } catch {}
+  }, [alertsRespectMacro]);
+
   const addToWatchlist = () => {
     const sym = symbol;
     if (!sym) return;
@@ -3970,9 +3979,45 @@ export default function App() {
       const crossDown = prev > level && price <= level;
       if (!crossUp && !crossDown) return;
       if (fired[key]) return;
+
+      // Macro-aware filter (optional): suppress long-biased crosses in hard risk-off
+      // and short-biased crosses in hard risk-on.
+      var lbl = String(d.label || "").toLowerCase();
+      var longBias =
+        crossUp &&
+        (lbl.indexOf("entry") >= 0 ||
+          lbl.indexOf("pdl") >= 0 ||
+          lbl.indexOf("support") >= 0 ||
+          lbl.indexOf("bid") >= 0);
+      var shortBias =
+        crossDown &&
+        (lbl.indexOf("entry") >= 0 ||
+          lbl.indexOf("pdh") >= 0 ||
+          lbl.indexOf("resist") >= 0 ||
+          lbl.indexOf("ask") >= 0);
+      if (spotSetup && spotSetup.side === "long") {
+        if (crossUp && (lbl.indexOf("setup") >= 0 || lbl.indexOf("entry") >= 0))
+          longBias = true;
+        if (crossDown && lbl.indexOf("stop") >= 0) longBias = true; // stop hit still alerts
+      }
+      if (spotSetup && spotSetup.side === "short") {
+        if (crossDown && (lbl.indexOf("setup") >= 0 || lbl.indexOf("entry") >= 0))
+          shortBias = true;
+      }
+      if (macroBlocksLong && longBias && !(lbl.indexOf("stop") >= 0)) {
+        return;
+      }
+      if (macroBlocksShort && shortBias && !(lbl.indexOf("stop") >= 0)) {
+        return;
+      }
+
       fired[key] = true;
 
       const dir = crossUp ? "↑" : "↓";
+      var macroNote = "";
+      if (alertsRespectMacro && regime && Math.abs(regime.score) >= 1.5) {
+        macroNote = " · regime " + regime.label;
+      }
       const msg =
         symLabel +
         " " +
@@ -3982,7 +4027,8 @@ export default function App() {
         " " +
         level +
         " @ " +
-        price;
+        price +
+        macroNote;
       const entry = {
         id: key + "-" + Date.now(),
         text: msg,
@@ -4004,7 +4050,7 @@ export default function App() {
         }
       } catch (_) {}
     });
-  }, [bars, drawings, alertsOn, symbol, showPriorDay, showSetupLevels, showSetup, spotSetup, showBookWalls, book]);
+  }, [bars, drawings, alertsOn, alertsRespectMacro, marketCtx, symbol, showPriorDay, showSetupLevels, showSetup, spotSetup, showBookWalls, book]);
 
 
 
@@ -4244,7 +4290,7 @@ return (
                           flex: "0 0 auto",
                         }}
                       >
-                        <span style={{ fontSize: "0.68rem", color: "#e8eef7" }}>
+                        <span style={{ fontSize: "0.68rem", color: "#e8eef7" }} title={mark && mark.source ? String(mark.source) : ""}>
                           {mark && mark.price != null
                             ? mark.price >= 1000
                               ? mark.price.toLocaleString(undefined, {
@@ -5605,6 +5651,19 @@ return (
                   <path d="M10 18a2 2 0 0 0 4 0" />
                 </svg>
               </button>
+          <button
+            type="button"
+            className={"interval-btn" + (alertsRespectMacro ? " active" : "")}
+            title="When on: suppress long-biased alerts in hard risk-off (and short-biased in hard risk-on). Stop hits still fire."
+            onClick={function () {
+              setAlertsRespectMacro(function (v) {
+                return !v;
+              });
+            }}
+          >
+            Macro
+          </button>
+
               {alertsOn && alertLog.length ? (
                 <div className="side-flyout" style={{ width: 220, maxHeight: 220 }}>
                   <div className="side-flyout-title">Recent alerts</div>

@@ -1324,3 +1324,18 @@ select {
   font-size: 0.72rem;
   padding: 0 8px;
 }
+
+.regime-chip {
+  font-size: 0.68rem !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.regime-chip.regime-up {
+  border-color: rgba(57, 255, 20, 0.45) !important;
+  color: #39FF14 !important;
+}
+.regime-chip.regime-down {
+  border-color: rgba(255, 7, 58, 0.45) !important;
+  color: #FF073A !important;
+}

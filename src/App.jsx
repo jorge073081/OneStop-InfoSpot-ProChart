@@ -2316,6 +2316,7 @@ function AppShell() {
     }
   });
   const [alertLog, setAlertLog] = useState([]);
+  const [alertPanelOpen, setAlertPanelOpen] = useState(false);
   const [alertFlash, setAlertFlash] = useState(false);
   const alertFlashTimer = useRef(null);
   const lastPriceRef = useRef(null);
@@ -4147,6 +4148,7 @@ function AppShell() {
         at: new Date().toLocaleTimeString(),
       };
       setAlertLog((log) => [entry].concat(log).slice(0, 12));
+      setAlertPanelOpen(true);
       setAlertFlash(true);
       if (alertFlashTimer.current) window.clearTimeout(alertFlashTimer.current);
       alertFlashTimer.current = window.setTimeout(function () {
@@ -5721,7 +5723,7 @@ return (
             <div style={{ position: "relative", width: "100%" }}>
               <button
                 type="button"
-                title="Price alerts"
+                title="Price alerts — click to show/hide log (stays armed)"
                 aria-label="Alerts"
                 className={"tool-btn" + (alertsOn ? " active" : "")}
                 onClick={async () => {
@@ -5739,8 +5741,12 @@ return (
                       ? bars[bars.length - 1].close
                       : null;
                     setAlertsOn(true);
+                    setAlertPanelOpen(true);
                   } else {
-                    setAlertsOn(false);
+                    // Alerts stay on — bell only shows/hides the log panel
+                    setAlertPanelOpen(function (v) {
+                      return !v;
+                    });
                   }
                 }}
               >
@@ -5762,9 +5768,56 @@ return (
             Macro
           </button>
 
-              {alertsOn && alertLog.length ? (
-                <div className="side-flyout" style={{ width: 220, maxHeight: 220 }}>
-                  <div className="side-flyout-title">Recent alerts</div>
+              {alertsOn && alertPanelOpen && alertLog.length ? (
+                <div className="side-flyout" style={{ width: 240, maxHeight: 260 }}>
+                  <div
+                    className="side-flyout-title"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <span>Recent alerts</span>
+                    <span style={{ display: "inline-flex", gap: 4 }}>
+                      <button
+                        type="button"
+                        className="interval-btn"
+                        title="Clear history"
+                        style={{ fontSize: "0.6rem", padding: "2px 6px", height: 22 }}
+                        onClick={function () {
+                          setAlertLog([]);
+                          setAlertPanelOpen(false);
+                        }}
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="button"
+                        className="interval-btn"
+                        title="Turn alerts off"
+                        style={{ fontSize: "0.6rem", padding: "2px 6px", height: 22 }}
+                        onClick={function () {
+                          setAlertsOn(false);
+                          setAlertPanelOpen(false);
+                        }}
+                      >
+                        Off
+                      </button>
+                      <button
+                        type="button"
+                        className="interval-btn"
+                        title="Close panel — alerts stay ON"
+                        style={{ fontSize: "0.6rem", padding: "2px 6px", height: 22 }}
+                        onClick={function () {
+                          setAlertPanelOpen(false);
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  </div>
                   {alertLog.map((a) => (
                     <div key={a.id} className="side-alert-row">
                       <div>{a.text}</div>

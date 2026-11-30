@@ -1236,7 +1236,8 @@ function buildRegime(marketCtx) {
 }
 
 
-function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
+function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
+  const strict = !!strictMode;
   const emptyChecklist = function () {
     return [
       { id: "tech", label: "Tech score", status: "fail", detail: "—" },
@@ -1338,7 +1339,10 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
       pdStatus = "pass";
     } else {
       pdDetail = "Inside prior day range";
-      pdStatus = "warn";
+      pdStatus = strict ? "fail" : "warn";
+      if (strict) {
+        /* mid-range chop — strict mode rejects */
+      }
     }
   }
 
@@ -1355,8 +1359,12 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     techStatus = "pass";
     passed.push("Tech score " + score + " (bearish)");
   } else if (Math.abs(score) >= 1.5) {
-    techStatus = "warn";
-    failed.push("Tech score only " + score + " (need clearer lean)");
+    techStatus = strict ? "fail" : "warn";
+    failed.push(
+      strict
+        ? "Strict: tech score " + score + " needs |score| ≥ 2"
+        : "Tech score only " + score + " (need clearer lean)"
+    );
   } else {
     failed.push("Tech score " + score + " too neutral");
   }
@@ -1373,7 +1381,12 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     tfStatus = "pass";
     passed.push("TF alignment: " + tfLabel);
   } else {
-    failed.push("TF alignment mixed/unavailable (" + tfLabel + ")");
+    tfStatus = "fail";
+    failed.push(
+      strict
+        ? "Strict: TF must LEAN ↑ or ↓ (" + tfLabel + ")"
+        : "TF alignment mixed/unavailable (" + tfLabel + ")"
+    );
   }
   breakdown.push({
     label: "Multi-TF badge",
@@ -1387,9 +1400,13 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
   if (volRatio >= 1.3) {
     volStatus = "pass";
     passed.push("Volume " + volRatio.toFixed(2) + "× average");
-  } else if (volRatio < 0.7) {
+  } else if (volRatio < 0.7 || (strict && volRatio < 1.3)) {
     volStatus = "fail";
-    failed.push("Volume light (" + volRatio.toFixed(2) + "× avg)");
+    failed.push(
+      strict && volRatio >= 0.7
+        ? "Strict: volume " + volRatio.toFixed(2) + "× needs ≥ 1.3×"
+        : "Volume light (" + volRatio.toFixed(2) + "× avg)"
+    );
   } else {
     failed.push("Volume only " + volRatio.toFixed(2) + "× avg (not strong)");
   }
@@ -1492,7 +1509,26 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
 
   let reasons = [];
 
-  if (score >= 2 && tfTone !== "down") {
+  if (strict) {
+    // Strict: need clear tech AND matching TF lean (no mild path)
+    if (score >= 2 && tfTone === "up") {
+      side = "long";
+      reasons.push("Strict: tech " + score + " + TF LEAN ↑");
+    } else if (score <= -2 && tfTone === "down") {
+      side = "short";
+      reasons.push("Strict: tech " + score + " + TF LEAN ↓");
+    } else {
+      if (score >= 2 && tfTone !== "up") {
+        failed.push("Strict: bullish tech needs TF LEAN ↑");
+      }
+      if (score <= -2 && tfTone !== "down") {
+        failed.push("Strict: bearish tech needs TF LEAN ↓");
+      }
+      if (Math.abs(score) < 2) {
+        failed.push("Strict: |tech score| must be ≥ 2");
+      }
+    }
+  } else if (score >= 2 && tfTone !== "down") {
     side = "long";
     reasons.push("Tech score " + score + " (bullish lean)");
   } else if (score <= -2 && tfTone !== "up") {
@@ -1528,6 +1564,8 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
       fundingNote: fundingNote,
       liqNote: liqNote,
       canPin: false,
+      strict: strict,
+      modeLabel: strict ? "Strict" : "Normal",
       regime: buildRegime(marketCtx),
       disclaimer: true,
     };
@@ -1536,6 +1574,68 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
   reasons.push("TF: " + tfLabel);
   if (volRatio >= 1.3) reasons.push("Volume " + volRatio.toFixed(2) + "× avg (supportive)");
   else if (volRatio < 0.7) reasons.push("Volume light — weaker conviction");
+
+  // Strict extra gates after side chosen
+  if (strict && side) {
+    if (side === "long" && regime && regime.score <= -1) {
+      failed.push("Strict: long blocked in " + regime.label + " regime");
+      side = null;
+    }
+    if (side === "short" && regime && regime.score >= 1.5) {
+      failed.push("Strict: short blocked in " + regime.label + " regime");
+      side = null;
+    }
+    if (side === "long" && fundingCaution && fundingRate != null && fundingRate >= 0.05) {
+      failed.push("Strict: long blocked — funding elevated");
+      side = null;
+    }
+    if (side === "short" && fundingCaution && fundingRate != null && fundingRate <= -0.05) {
+      failed.push("Strict: short blocked — funding depressed");
+      side = null;
+    }
+    if (side && pdStatus === "fail") {
+      failed.push("Strict: still inside prior-day range");
+      side = null;
+    }
+    if (side && volStatus !== "pass") {
+      failed.push("Strict: volume must pass");
+      side = null;
+    }
+    if (side && tfStatus !== "pass") {
+      failed.push("Strict: TF must pass");
+      side = null;
+    }
+    if (side && techStatus !== "pass") {
+      failed.push("Strict: tech must pass");
+      side = null;
+    }
+  }
+
+
+  // If strict cleared side, skip levels
+  if (!side) {
+    return {
+      ok: true,
+      side: null,
+      title: "No clear spot setup",
+      detail: strict
+        ? "Strict mode: confluence failed (TF / volume / regime / tech)."
+        : "Mixed or weak confluence. Wait for clearer structure instead of forcing an entry.",
+      price: price,
+      score: score,
+      tfLabel: tfLabel,
+      reasons: reasons,
+      passed: passed,
+      failed: failed,
+      checklist: checklist,
+      breakdown: breakdown,
+      canPin: false,
+      strict: strict,
+      modeLabel: strict ? "Strict" : "Normal",
+      regime: buildRegime(marketCtx),
+      disclaimer: true,
+    };
+  }
 
   let entryLow, entryHigh, stop, t1, t2;
   if (side === "long") {
@@ -1588,7 +1688,13 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     return c.status === "pass";
   }).length;
   const regimeHard = regime && regime.score <= -2;
-  const canPin = !!side && checksPass >= 2 && !regimeHard;
+
+  const minPass = strict ? 4 : 2;
+  const canPin =
+    !!side &&
+    checksPass >= minPass &&
+    !regimeHard &&
+    (!strict || (techStatus === "pass" && tfStatus === "pass" && volStatus === "pass"));
 
 
   const sizeNote =
@@ -1619,6 +1725,8 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     sizeNote: sizeNote,
     canPin: canPin,
     checksPass: checksPass,
+    strict: strict,
+    modeLabel: strict ? "Strict" : "Normal",
     regime: buildRegime(marketCtx),
     disclaimer: true,
   };
@@ -2260,6 +2368,13 @@ function AppShell() {
   const [showSessions, setShowSessions] = useState(false);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
+  const [setupStrict, setSetupStrict] = useState(function () {
+    try {
+      return localStorage.getItem("chart_desk_setup_strict") === "1";
+    } catch (e) {
+      return false;
+    }
+  });
   const [replayOn, setReplayOn] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
   const fullBarsRef = useRef([]);
@@ -2399,6 +2514,12 @@ function AppShell() {
       localStorage.setItem("chart_desk_alerts_on", alertsOn ? "1" : "0");
     } catch {}
   }, [alertsOn]);
+
+  useEffect(function () {
+    try {
+      localStorage.setItem("chart_desk_setup_strict", setupStrict ? "1" : "0");
+    } catch (e) {}
+  }, [setupStrict]);
 
   useEffect(() => {
     try {
@@ -3849,7 +3970,7 @@ function AppShell() {
   const spotSetup = useMemo(() => {
     if (!showSetup) return null;
     try {
-      return buildSpotSetup(chartBars, alignInfo, funding, marketCtx);
+      return buildSpotSetup(chartBars, alignInfo, funding, marketCtx, setupStrict);
     } catch (_) {
       return {
         ok: false,
@@ -3858,7 +3979,7 @@ function AppShell() {
         side: null,
       };
     }
-  }, [showSetup, bars, alignInfo, funding, marketCtx]);
+  }, [showSetup, bars, alignInfo, funding, marketCtx, setupStrict]);
 
   const chartOverlays = useMemo(() => {
     const levels = [];
@@ -4851,6 +4972,29 @@ return (
         >
           {alignInfo.label}
         </span>
+
+        <button
+          type="button"
+          className={"interval-btn" + (setupStrict ? " active" : "")}
+          title={
+            setupStrict
+              ? "Setup mode: STRICT — harder TF/volume/regime gates. Click for Normal."
+              : "Setup mode: NORMAL — looser gates. Click for Strict."
+          }
+          style={{
+            fontSize: "0.72rem",
+            padding: "4px 10px",
+            color: setupStrict ? "#fbbf24" : undefined,
+            borderColor: setupStrict ? "rgba(251,191,36,0.5)" : undefined,
+          }}
+          onClick={function () {
+            setSetupStrict(function (v) {
+              return !v;
+            });
+          }}
+        >
+          {setupStrict ? "Strict" : "Normal"}
+        </button>
 
         <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
           <button

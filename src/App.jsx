@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CandleChart from "./components/CandleChart.jsx";
 import MiniChart from "./components/MiniChart.jsx";
 import {
@@ -1076,7 +1076,7 @@ function applyLiveTrade(prevBars, price, tradeSize, tradeTime, bucketSec) {
     return updated;
   }
   if (candleStart > lastBar.time) {
-    return prevBars.slice(1).concat([
+    var next = prevBars.concat([
       {
         time: candleStart,
         open: price,
@@ -1086,6 +1086,9 @@ function applyLiveTrade(prevBars, price, tradeSize, tradeTime, bucketSec) {
         volume: tradeSize || 0,
       },
     ]);
+    // Keep history bounded (stability)
+    if (next.length > 800) next = next.slice(next.length - 800);
+    return next;
   }
   return prevBars;
 }
@@ -1126,7 +1129,7 @@ function buildRegime(marketCtx) {
   if (vix && Number.isFinite(vix.value)) {
     if (vix.value >= 28) {
       score -= 2;
-      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " elevated — risk-off pressure", dir: "down" });
+      factors.push({ name: "VIX", detail: Number(vix.value).toFixed(1) + " elevated — risk-off pressure", dir: "down" });
     } else if (vix.value >= 20) {
       score -= 1;
       factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " firm", dir: "down" });
@@ -2104,7 +2107,68 @@ function cloneDrawingsWithNewIds(list) {
 }
 
 
-export default function App() {
+
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { err: null };
+  }
+  static getDerivedStateFromError(err) {
+    return { err: err };
+  }
+  componentDidCatch(err, info) {
+    try {
+      console.error("ProChart crash:", err, info && info.componentStack);
+    } catch (_) {}
+  }
+  render() {
+    if (this.state.err) {
+      return (
+        <div
+          className="app auth-screen"
+          style={{ padding: 24, textAlign: "center" }}
+        >
+          <div className="auth-card">
+            <div className="auth-brand">Something went wrong</div>
+            <p className="auth-note">
+              The chart hit an unexpected error. Your login and keys are fine —
+              reload to recover.
+            </p>
+            <pre
+              style={{
+                textAlign: "left",
+                fontSize: "0.65rem",
+                color: "#fca5a5",
+                maxHeight: 120,
+                overflow: "auto",
+                background: "#0b0e11",
+                padding: 8,
+                borderRadius: 8,
+              }}
+            >
+              {String(this.state.err && (this.state.err.message || this.state.err))}
+            </pre>
+            <button
+              type="button"
+              className="interval-btn active"
+              style={{ width: "100%", marginTop: 12 }}
+              onClick={function () {
+                window.location.reload();
+              }}
+            >
+              Reload
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+
+function AppShell() {
+
   const [authReady, setAuthReady] = useState(false);
   const [publicMode, setPublicMode] = useState(false);
   const [loginUser, setLoginUser] = useState("");
@@ -6277,5 +6341,13 @@ return (
       ) : null}
 
     </div>
+  );
+}
+
+export default function ProChartRoot() {
+  return (
+    <ErrorBoundary>
+      <AppShell />
+    </ErrorBoundary>
   );
 }

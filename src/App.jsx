@@ -4170,7 +4170,6 @@ function AppShell() {
   const overlayLegend = useMemo(() => {
     const chips = [];
     if (showPriorDay) chips.push({ id: "pd", label: "PDH/PDL", color: "#f472b6" });
-    if (showLiveLine) chips.push({ id: "live", label: "Live", color: "#e2e8f0" });
     if (showSetupLevels && showSetup) chips.push({ id: "setup", label: "Setup", color: "#39FF14" });
     if (showLongShort) chips.push({ id: "ls", label: "L/S", color: "#a78bfa" });
     if (showBookWalls) chips.push({ id: "walls", label: "Walls", color: "#FF073A" });

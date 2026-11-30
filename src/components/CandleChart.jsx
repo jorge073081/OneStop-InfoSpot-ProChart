@@ -28,6 +28,15 @@ const COLORS = {
   draw: "#22d3ee",
 };
 
+function formatPriceAxis(v) {
+  if (v == null || !Number.isFinite(Number(v))) return "—";
+  const n = Number(v);
+  // Always show 5 decimals on axis-style labels (user request)
+  return n.toFixed(5);
+}
+
+
+
 function getBarStep(bars) {
   if (!bars || bars.length < 2) return 86400;
   return bars[bars.length - 1].time - bars[bars.length - 2].time || 86400;
@@ -518,6 +527,11 @@ export default function CandleChart({
       borderDownColor: COLORS.down,
       wickUpColor: COLORS.up,
       wickDownColor: COLORS.down,
+      priceFormat: {
+        type: "price",
+        precision: 5,
+        minMove: 0.00001,
+      },
     });
 
     priceChart.subscribeCrosshairMove((param) => {
@@ -992,6 +1006,13 @@ export default function CandleChart({
     if (s.datasetKey !== currentKey) {
       isRestoringRef.current = true;
       s.candle.setData(buildPaddedCandles(bars));
+      // Keep 5 decimal places on the right price scale
+      try {
+        s.candle.applyOptions({
+          priceFormat: { type: "price", precision: 5, minMove: 0.00001 },
+        });
+      } catch (_) {}
+
       s.volume.setData(
         bars.map((b) => ({
           time: b.time,

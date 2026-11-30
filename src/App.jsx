@@ -4007,6 +4007,18 @@ function AppShell() {
     lastPriceRef.current = price;
     if (prev == null || !Number.isFinite(prev) || prev === price) return;
 
+    // Macro gate (must be in this effect scope)
+    var regime = { label: "—", score: 0 };
+    try {
+      if (typeof buildRegime === "function") {
+        regime = buildRegime(marketCtx) || regime;
+      }
+    } catch (_) {}
+    var macroBlocksLong =
+      !!alertsRespectMacro && regime && regime.score <= -2;
+    var macroBlocksShort =
+      !!alertsRespectMacro && regime && regime.score >= 2;
+
     const drawLevels = drawings
       .filter(
         (d) =>

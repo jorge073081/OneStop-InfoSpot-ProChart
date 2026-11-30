@@ -5364,7 +5364,8 @@ return (
           ) : null}
         </div>
 
-<div className="meta" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+
+        <div className="topbar-right">
           <div
             className={
               "top-live-chip" +
@@ -5374,39 +5375,20 @@ return (
               liveLagMs != null
                 ? "Estimated feed lag ~" +
                   liveLagMs +
-                  " ms after clock-offset correction (rolling median). Not zero-latency; exchange + network path remains."
-                : "Live feed status — lag appears after a few ticks"
+                  " ms after clock-offset correction (rolling median)."
+                : "Live feed status"
             }
           >
             <span className="top-live-dot" />
-            <span className="top-live-text">
+            <span>
               {String(liveState).indexOf("LIVE") >= 0
                 ? String(liveState).replace("● ", "")
                 : liveState}
             </span>
             {liveLagMs != null && String(liveState).indexOf("LIVE") >= 0 ? (
-              <span className="top-live-lag">
-                {liveLagMs < 5
-                  ? "~" + Math.max(liveLagMs, 1) + "–5 ms"
-                  : liveLagMs < 1000
-                    ? "~" + liveLagMs + " ms"
-                    : "~" + (liveLagMs / 1000).toFixed(1) + " s"}
-              </span>
+              <span className="top-live-lag">{liveLagMs}ms</span>
             ) : null}
           </div>
-
-                    <button
-            type="button"
-            className={"interval-btn" + (false ? " active" : "")}
-            title="Your API keys (stored only in this browser)"
-            onClick={function () {
-              setShowKeysPanel(function (v) {
-                return !v;
-              });
-            }}
-          >
-            Keys
-          </button>
           <button
             type="button"
             className="interval-btn"
@@ -5418,37 +5400,42 @@ return (
           >
             Sign out
           </button>
-<button
-            type="button"
-            className="interval-btn"
-            title="Copy shareable chart link"
-            style={{ fontSize: "0.72rem", padding: "4px 10px" }}
-            onClick={async () => {
-              const url = writeParams(symbol, interval, drawings);
-              try {
-                await navigator.clipboard.writeText(url);
-                setShareHint("Link copied");
-              } catch {
-                try {
-                  window.prompt("Copy link:", url);
-                  setShareHint("Copy the link");
-                } catch {
-                  setShareHint("Share failed");
-                }
-              }
-              window.setTimeout(function () {
-                setShareHint("");
-              }, 2000);
-            }}
-          >
-            {shareHint || "Share"}
-          </button>
         </div>
+
       </header>
 
       <div className="workspace">
         <aside className="draw-sidebar" aria-label="Chart tools">
-          {/* —— Analysis tools (top) —— */}
+
+          <div className="side-group" title="Share">
+            <button
+              type="button"
+              className="tool-btn"
+              title={shareHint || "Copy shareable chart link"}
+              aria-label="Share"
+              onClick={async function () {
+                const url = writeParams(symbol, interval, drawings);
+                try {
+                  await navigator.clipboard.writeText(url);
+                  setShareHint("OK");
+                } catch (e) {
+                  try {
+                    window.prompt("Copy link:", url);
+                    setShareHint("Copy");
+                  } catch (e2) {
+                    setShareHint("Err");
+                  }
+                }
+                window.setTimeout(function () {
+                  setShareHint("");
+                }, 2000);
+              }}
+            >
+              {shareHint === "OK" || shareHint === "Link copied" ? "✓" : "⤴"}
+            </button>
+          </div>
+
+          {/* —— Analysis tools —— */}
           <div className="side-group" title="Analysis">
             <div style={{ position: "relative", width: "100%" }}>
               <button

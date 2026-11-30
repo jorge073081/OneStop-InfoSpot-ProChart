@@ -1106,6 +1106,133 @@ function companionIntervals(current) {
 
 
 /** Spot setup suggestion from loaded bars + optional TF/funding/context. Not financial advice. */
+
+/** Macro + market context regime from /api/enrich (FRED / CoinGecko / Twelve Data). */
+function buildRegime(marketCtx) {
+  if (!marketCtx) {
+    return {
+      label: "Regime —",
+      tone: "muted",
+      score: 0,
+      summary: "Open Analysis or Setup to load live context.",
+      factors: [],
+    };
+  }
+  const factors = [];
+  let score = 0; // risk-on positive, risk-off negative
+
+  const macro = marketCtx.macro || {};
+  const vix = macro.VIXCLS;
+  if (vix && Number.isFinite(vix.value)) {
+    if (vix.value >= 28) {
+      score -= 2;
+      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " elevated — risk-off pressure", dir: "down" });
+    } else if (vix.value >= 20) {
+      score -= 1;
+      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " firm", dir: "down" });
+    } else if (vix.value <= 14) {
+      score += 1;
+      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " calm", dir: "up" });
+    } else {
+      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " neutral", dir: "flat" });
+    }
+  }
+
+  const y10 = macro.DGS10;
+  if (y10 && Number.isFinite(y10.value)) {
+    if (y10.change != null && y10.change > 0.08) {
+      score -= 1;
+      factors.push({ name: "10Y", detail: y10.value.toFixed(2) + "% rising — tighter bias", dir: "down" });
+    } else if (y10.change != null && y10.change < -0.08) {
+      score += 1;
+      factors.push({ name: "10Y", detail: y10.value.toFixed(2) + "% falling — easier bias", dir: "up" });
+    } else {
+      factors.push({ name: "10Y", detail: y10.value.toFixed(2) + "%", dir: "flat" });
+    }
+  }
+
+  const curve = macro.T10Y2Y;
+  if (curve && Number.isFinite(curve.value)) {
+    if (curve.value < 0) {
+      score -= 1;
+      factors.push({ name: "Curve", detail: "Inverted " + curve.value.toFixed(2), dir: "down" });
+    } else {
+      factors.push({ name: "Curve", detail: curve.value.toFixed(2) + " (normal)", dir: "flat" });
+    }
+  }
+
+  const dxy = macro.DTWEXBGS;
+  if (dxy && Number.isFinite(dxy.value) && dxy.change != null) {
+    if (dxy.change > 0.5) {
+      score -= 0.5;
+      factors.push({ name: "Dollar", detail: "Rising — headwind for risk", dir: "down" });
+    } else if (dxy.change < -0.5) {
+      score += 0.5;
+      factors.push({ name: "Dollar", detail: "Softening — softer headwind", dir: "up" });
+    }
+  }
+
+  const cg = marketCtx;
+  if (cg.change24h != null && Number.isFinite(cg.change24h)) {
+    if (cg.change24h >= 4) {
+      score += 1;
+      factors.push({ name: "Asset 24h", detail: "+" + cg.change24h.toFixed(1) + "%", dir: "up" });
+    } else if (cg.change24h <= -4) {
+      score -= 1;
+      factors.push({ name: "Asset 24h", detail: cg.change24h.toFixed(1) + "%", dir: "down" });
+    }
+  }
+  if (cg.rank != null && cg.rank > 100) {
+    score -= 0.5;
+    factors.push({ name: "Rank", detail: "#" + cg.rank + " (higher vol risk)", dir: "down" });
+  } else if (cg.rank != null && cg.rank <= 20) {
+    factors.push({ name: "Rank", detail: "#" + cg.rank + " large-cap", dir: "flat" });
+  }
+  if (cg.liquidity && String(cg.liquidity).indexOf("Thin") >= 0) {
+    score -= 0.5;
+    factors.push({ name: "Liquidity", detail: cg.liquidity, dir: "down" });
+  }
+
+  const hints = marketCtx.analysisHints || [];
+  for (let i = 0; i < hints.length && i < 4; i++) {
+    factors.push({ name: "Hint", detail: hints[i], dir: "flat" });
+  }
+
+  let label;
+  let tone;
+  let summary;
+  if (score <= -2) {
+    label = "Risk-off";
+    tone = "down";
+    summary = "Macro/context leans defensive. Prefer smaller size, clearer structure, or wait.";
+  } else if (score >= 2) {
+    label = "Risk-on";
+    tone = "up";
+    summary = "Macro/context leans constructive. Still respect structure — this is regime, not a signal.";
+  } else if (score < 0) {
+    label = "Cautious";
+    tone = "down";
+    summary = "Slight defensive lean. Treat long setups as lower conviction.";
+  } else if (score > 0) {
+    label = "Mild risk-on";
+    tone = "up";
+    summary = "Slight constructive lean. Do not force entries.";
+  } else {
+    label = "Neutral";
+    tone = "muted";
+    summary = "Mixed macro/asset context. Chart structure matters more than regime today.";
+  }
+
+  return {
+    label: label,
+    tone: tone,
+    score: Math.round(score * 10) / 10,
+    summary: summary,
+    factors: factors,
+  };
+}
+
+
 function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
   const emptyChecklist = function () {
     return [
@@ -1331,8 +1458,35 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     },
   ];
 
-  // Decide side (same rules, but report failures clearly)
+
+  // Regime from enrich (FRED / CG) — adjusts checklist + pin confidence
+  const regime = buildRegime(marketCtx);
+  let regimeStatus = "warn";
+  if (regime.tone === "up" && regime.score >= 1) {
+    regimeStatus = "pass";
+    passed.push("Regime: " + regime.label);
+  } else if (regime.tone === "down" && regime.score <= -1) {
+    regimeStatus = "fail";
+    failed.push("Regime: " + regime.label + " — size down / wait");
+  } else {
+    failed.push("Regime: " + (regime.label || "neutral"));
+  }
+  breakdown.push({
+    label: "Macro regime",
+    value: regime.label + " (" + regime.score + ")",
+    status: regimeStatus,
+    note: regime.summary || "",
+  });
+  checklist.push({
+    id: "regime",
+    label: "Macro regime",
+    status: regimeStatus,
+    detail: regime.label + (regime.summary ? " · " + regime.summary : ""),
+  });
+
+  // Decide side
   let side = null;
+
   let reasons = [];
 
   if (score >= 2 && tfTone !== "down") {
@@ -1371,6 +1525,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
       fundingNote: fundingNote,
       liqNote: liqNote,
       canPin: false,
+      regime: buildRegime(marketCtx),
       disclaimer: true,
     };
   }
@@ -1429,7 +1584,9 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
   const checksPass = checklist.filter(function (c) {
     return c.status === "pass";
   }).length;
-  const canPin = !!side && checksPass >= 2;
+  const regimeHard = regime && regime.score <= -2;
+  const canPin = !!side && checksPass >= 2 && !regimeHard;
+
 
   const sizeNote =
     "Suggestion only — size only what you can risk; levels are structural, not guarantees.";
@@ -1459,6 +1616,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx) {
     sizeNote: sizeNote,
     canPin: canPin,
     checksPass: checksPass,
+    regime: buildRegime(marketCtx),
     disclaimer: true,
   };
 }
@@ -2570,7 +2728,7 @@ export default function App() {
 
   // Market context for Analysis panel — free sources only; never touches chart bars
   useEffect(() => {
-    if (!showAnalysis) return undefined;
+    if (!showAnalysis && !showSetup) return undefined;
     let cancelled = false;
     setMarketCtxStatus("Loading market context...");
     (async () => {
@@ -2594,7 +2752,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [showAnalysis, symbol]);
+  }, [showAnalysis, showSetup, symbol]);
 
   useEffect(() => {
     if (!showMultiTf) return undefined;
@@ -3546,6 +3704,10 @@ export default function App() {
     return full.slice(0, idx);
   }, [bars, replayOn, replayIndex]);
 
+  const regimeInfo = useMemo(function () {
+    return buildRegime(marketCtx);
+  }, [marketCtx]);
+
   const chartAnalysis = useMemo(() => {
     if (!showAnalysis) return null;
     const series = chartBars && chartBars.length ? chartBars : bars;
@@ -4151,7 +4313,23 @@ return (
 
 
         <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
-          <button
+          
+          <span
+            className={
+              "interval-btn regime-chip" +
+              (regimeInfo.tone === "up"
+                ? " regime-up"
+                : regimeInfo.tone === "down"
+                  ? " regime-down"
+                  : "")
+            }
+            title={regimeInfo.summary || "Macro regime"}
+            style={{ cursor: "default", maxWidth: 140 }}
+          >
+            {regimeInfo.label}
+            {regimeInfo.score != null ? " " + (regimeInfo.score > 0 ? "+" : "") + regimeInfo.score : ""}
+          </span>
+<button
             type="button"
             className={"interval-btn" + (showSetup ? " active" : "")}
             title="Spot setup suggestion"
@@ -4213,7 +4391,24 @@ return (
                         : "#e2e8f0",
                 }}
               >
-                {spotSetup.title}
+                
+                <div style={{ marginBottom: 10, paddingBottom: 8, borderBottom: "1px solid rgba(148,163,184,0.12)" }}>
+                  <div style={{ fontSize: "0.62rem", letterSpacing: "0.06em", textTransform: "uppercase", color: "#6b7c93" }}>
+                    Regime
+                  </div>
+                  <div style={{
+                    fontSize: "0.85rem",
+                    fontWeight: 600,
+                    color: regimeInfo.tone === "up" ? "#39FF14" : regimeInfo.tone === "down" ? "#FF073A" : "#e8eef7",
+                  }}>
+                    {regimeInfo.label}
+                    {regimeInfo.score != null ? " (" + (regimeInfo.score > 0 ? "+" : "") + regimeInfo.score + ")" : ""}
+                  </div>
+                  <div style={{ fontSize: "0.68rem", color: "#8b9bb4", marginTop: 2 }}>
+                    {regimeInfo.summary}
+                  </div>
+                </div>
+{spotSetup.title}
               </div>
               <div style={{ color: "#94a3b8", marginBottom: 8, lineHeight: 1.35 }}>
                 {spotSetup.detail}
@@ -4567,7 +4762,20 @@ return (
                 </span>
               </div>
               <div style={{ color: "#94a3b8", marginBottom: 8, lineHeight: 1.35 }}>
-                {chartAnalysis.summary}
+                
+                <div style={{ marginBottom: 8 }}>
+                  <div style={{ fontSize: "0.62rem", letterSpacing: "0.06em", textTransform: "uppercase", color: "#6b7c93" }}>
+                    Regime (macro + asset)
+                  </div>
+                  <div style={{
+                    fontWeight: 600,
+                    color: regimeInfo.tone === "up" ? "#39FF14" : regimeInfo.tone === "down" ? "#FF073A" : "#e8eef7",
+                  }}>
+                    {regimeInfo.label} ({regimeInfo.score > 0 ? "+" : ""}{regimeInfo.score})
+                  </div>
+                  <div style={{ fontSize: "0.68rem", color: "#8b9bb4" }}>{regimeInfo.summary}</div>
+                </div>
+{chartAnalysis.summary}
               </div>
                 {chartAnalysis.patterns && chartAnalysis.patterns.length ? (
                   <div style={{ marginTop: 8, marginBottom: 6 }}>

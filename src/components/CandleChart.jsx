@@ -1090,6 +1090,7 @@ export default function CandleChart({
     } else {
       // Live path: update last candle only (avoid full setData every tick)
       const last = bars[bars.length - 1];
+      if (!last || !Number.isFinite(last.time) || !Number.isFinite(last.close)) return;
       try {
         s.candle.update({
           time: last.time,

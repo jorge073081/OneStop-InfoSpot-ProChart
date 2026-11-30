@@ -15,7 +15,7 @@ export default function MiniChart({ bars, label }) {
     const el = ref.current;
     const chart = createChart(el, {
       layout: {
-        background: { type: ColorType.Solid, color: "#12161c" },
+        background: { type: ColorType.Solid, color: "#0a162e" },
         textColor: "#8b9bb4",
         fontSize: 10,
       },

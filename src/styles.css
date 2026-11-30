@@ -215,10 +215,12 @@ select {
   flex: 1;
   min-height: 0;
   height: 100%;
-  padding: 6px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  background:
+    radial-gradient(ellipse 80% 60% at 50% 50%, rgba(0, 120, 255, 0.08) 0%, transparent 70%);
 }
 
 /* Always present wrapper around main CandleChart */
@@ -235,11 +237,19 @@ select {
   flex: 1 1 auto;
   min-height: 280px;
   height: 100%;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background:
+    radial-gradient(ellipse 90% 70% at 50% 40%, rgba(0, 180, 255, 0.14) 0%, transparent 55%),
+    radial-gradient(ellipse 60% 50% at 80% 20%, rgba(34, 211, 238, 0.1) 0%, transparent 45%),
+    linear-gradient(165deg, #0a1e42 0%, #071428 45%, #050f22 100%);
+  border: 1px solid rgba(0, 200, 255, 0.45);
+  border-radius: 12px;
   overflow: hidden;
   position: relative;
+  box-shadow:
+    0 0 12px rgba(0, 200, 255, 0.35),
+    0 0 28px rgba(0, 140, 255, 0.25),
+    0 0 48px rgba(34, 211, 238, 0.15),
+    inset 0 0 40px rgba(0, 160, 255, 0.08);
 }
 
 .chart-panel.rsi {

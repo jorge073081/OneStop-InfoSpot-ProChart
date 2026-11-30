@@ -10,9 +10,9 @@ function viewportStorageKey(symbol, interval) {
 const FUTURE_SLOTS = 150;
 
 const COLORS = {
-  bg: "#071830",
+  bg: "#0e3570",
   text: "#8b9bb4",
-  grid: "rgba(148,163,184,0.12)",
+  grid: "rgba(56,189,248,0.18)",
   up: "#39FF14",
   down: "#FF073A",
   sma50: "#38bdf8",

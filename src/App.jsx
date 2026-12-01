@@ -4403,137 +4403,148 @@ function AppShell() {
 
 
 
-  // Setup scanner: log Normal/Middle/Strict suggestions + track level hits
+  // Setup scanner: frequent checks (live ticks + interval), de-dupe per bar/mode/side
   useEffect(function () {
     if (!scannerOn) return undefined;
     if (!bars || bars.length < 30) return undefined;
     if (replayOn) return undefined;
 
-    const last = bars[bars.length - 1];
-    if (!last || !Number.isFinite(last.close)) return undefined;
-    const barTime = last.time;
-    const price = last.close;
+    const SCAN_MS = 12000; // re-evaluate setups ~every 12s while live
 
-    // --- Level-hit tracking for open events on this symbol ---
-    setSetupLog(function (prev) {
-      let changed = false;
-      const next = prev.map(function (ev) {
-        if (ev.symbol !== symbol) return ev;
-        if (ev.outcome === "hit" || ev.outcome === "miss") return ev;
-        const touches = Object.assign({}, ev.touches || {});
-        const levels = ev.levels || {};
-        function mark(name, lvl) {
-          if (lvl == null || !Number.isFinite(lvl)) return;
-          if (touches[name]) return;
-          const tol = Math.max(Math.abs(lvl) * 0.001, price * 0.0005);
-          if (Math.abs(price - lvl) <= tol || (last.low <= lvl && last.high >= lvl)) {
-            touches[name] = {
-              at: new Date().toISOString(),
-              price: price,
-              barTime: barTime,
-            };
-            changed = true;
-          }
-        }
-        mark("entry", levels.entry);
-        mark("entryLow", levels.entryLow);
-        mark("entryHigh", levels.entryHigh);
-        mark("stop", levels.stop);
-        mark("t1", levels.t1);
-        mark("t2", levels.t2);
-
-        let outcome = ev.outcome || null;
-        // Auto grade if stop or t1 tagged
-        if (!outcome || outcome === "open") {
-          if (ev.side === "long") {
-            if (touches.stop && !touches.t1) outcome = "miss";
-            else if (touches.t1) outcome = "hit";
-          } else if (ev.side === "short") {
-            if (touches.stop && !touches.t1) outcome = "miss";
-            else if (touches.t1) outcome = "hit";
-          }
-          if (outcome && outcome !== ev.outcome) changed = true;
-        }
-        if (!changed && outcome === ev.outcome) {
-          // still update touches if changed
-        }
-        return Object.assign({}, ev, {
-          touches: touches,
-          outcome: outcome || ev.outcome || "open",
-          lastPrice: price,
-          updatedAt: new Date().toISOString(),
-        });
-      });
-      return changed ? next : prev;
-    });
-
-    // Only evaluate new setups once per bar close time
-    if (scannerLastBarRef.current === barTime) return undefined;
-    scannerLastBarRef.current = barTime;
-
-    const modes = ["normal", "middle", "strict"];
-    const newEvents = [];
-    for (let i = 0; i < modes.length; i++) {
-      const mode = modes[i];
-      let setup = null;
-      try {
-        setup = buildSpotSetup(bars, alignInfo, funding, marketCtx, mode);
-      } catch (e) {
-        continue;
-      }
-      if (!setup || !setup.side) continue;
-
-      const key = setupEventKey(symbol, interval, mode, setup.side, barTime);
-      if (scannerSeenRef.current[key]) continue;
-      scannerSeenRef.current[key] = true;
-
-      const entry =
-        setup.entryHigh != null && setup.entryLow != null
-          ? (Number(setup.entryHigh) + Number(setup.entryLow)) / 2
-          : setup.entryHigh != null
-            ? Number(setup.entryHigh)
-            : null;
-
-      newEvents.push({
-        id: key + "_" + Date.now(),
-        key: key,
-        at: new Date().toISOString(),
-        barTime: barTime,
-        symbol: symbol,
-        interval: interval,
-        mode: mode,
-        side: setup.side,
-        canPin: !!setup.canPin,
-        score: setup.score,
-        tfLabel: setup.tfLabel,
-        price: price,
-        regime: setup.regime
-          ? { label: setup.regime.label, score: setup.regime.score }
-          : null,
-        passed: setup.passed || [],
-        failed: setup.failed || [],
-        checklist: checklistDigest(setup),
-        levels: {
-          entry: entry,
-          entryLow: setup.entryLow != null ? Number(setup.entryLow) : null,
-          entryHigh: setup.entryHigh != null ? Number(setup.entryHigh) : null,
-          stop: setup.stop != null ? Number(setup.stop) : null,
-          t1: setup.t1 != null ? Number(setup.t1) : null,
-          t2: setup.t2 != null ? Number(setup.t2) : null,
-        },
-        touches: {},
-        outcome: "open",
-        note: "",
-      });
-    }
-
-    if (newEvents.length) {
+    function trackLevelHits(price, last, barTime) {
       setSetupLog(function (prev) {
-        return newEvents.concat(prev).slice(0, SETUP_LOG_MAX);
+        let changed = false;
+        const next = prev.map(function (ev) {
+          if (ev.symbol !== symbol) return ev;
+          if (ev.outcome === "hit" || ev.outcome === "miss") return ev;
+          const touches = Object.assign({}, ev.touches || {});
+          const levels = ev.levels || {};
+          function mark(name, lvl) {
+            if (lvl == null || !Number.isFinite(lvl)) return;
+            if (touches[name]) return;
+            const tol = Math.max(Math.abs(lvl) * 0.001, price * 0.0005);
+            if (
+              Math.abs(price - lvl) <= tol ||
+              (last.low <= lvl && last.high >= lvl)
+            ) {
+              touches[name] = {
+                at: new Date().toISOString(),
+                price: price,
+                barTime: barTime,
+              };
+              changed = true;
+            }
+          }
+          mark("entry", levels.entry);
+          mark("entryLow", levels.entryLow);
+          mark("entryHigh", levels.entryHigh);
+          mark("stop", levels.stop);
+          mark("t1", levels.t1);
+          mark("t2", levels.t2);
+
+          let outcome = ev.outcome || null;
+          if (!outcome || outcome === "open") {
+            if (ev.side === "long") {
+              if (touches.stop && !touches.t1) outcome = "miss";
+              else if (touches.t1) outcome = "hit";
+            } else if (ev.side === "short") {
+              if (touches.stop && !touches.t1) outcome = "miss";
+              else if (touches.t1) outcome = "hit";
+            }
+            if (outcome && outcome !== ev.outcome) changed = true;
+          }
+          return Object.assign({}, ev, {
+            touches: touches,
+            outcome: outcome || ev.outcome || "open",
+            lastPrice: price,
+            updatedAt: new Date().toISOString(),
+          });
+        });
+        return changed ? next : prev;
       });
     }
 
-    return undefined;
+    function evaluateSetups() {
+      const last = bars[bars.length - 1];
+      if (!last || !Number.isFinite(last.close)) return;
+      const barTime = last.time;
+      const price = last.close;
+
+      trackLevelHits(price, last, barTime);
+
+      const modes = ["normal", "middle", "strict"];
+      const newEvents = [];
+      for (let i = 0; i < modes.length; i++) {
+        const mode = modes[i];
+        let setup = null;
+        try {
+          setup = buildSpotSetup(bars, alignInfo, funding, marketCtx, mode);
+        } catch (e) {
+          continue;
+        }
+        if (!setup || !setup.side) continue;
+
+        // One log per symbol/TF/mode/side/candle — but can fire mid-candle
+        const key = setupEventKey(symbol, interval, mode, setup.side, barTime);
+        if (scannerSeenRef.current[key]) continue;
+        scannerSeenRef.current[key] = true;
+
+        const entry =
+          setup.entryHigh != null && setup.entryLow != null
+            ? (Number(setup.entryHigh) + Number(setup.entryLow)) / 2
+            : setup.entryHigh != null
+              ? Number(setup.entryHigh)
+              : null;
+
+        newEvents.push({
+          id: key + "_" + Date.now(),
+          key: key,
+          at: new Date().toISOString(),
+          barTime: barTime,
+          symbol: symbol,
+          interval: interval,
+          mode: mode,
+          side: setup.side,
+          canPin: !!setup.canPin,
+          score: setup.score,
+          tfLabel: setup.tfLabel,
+          price: price,
+          regime: setup.regime
+            ? { label: setup.regime.label, score: setup.regime.score }
+            : null,
+          passed: setup.passed || [],
+          failed: setup.failed || [],
+          checklist: checklistDigest(setup),
+          levels: {
+            entry: entry,
+            entryLow: setup.entryLow != null ? Number(setup.entryLow) : null,
+            entryHigh: setup.entryHigh != null ? Number(setup.entryHigh) : null,
+            stop: setup.stop != null ? Number(setup.stop) : null,
+            t1: setup.t1 != null ? Number(setup.t1) : null,
+            t2: setup.t2 != null ? Number(setup.t2) : null,
+          },
+          touches: {},
+          outcome: "open",
+          note: "",
+          scannedAt: "live",
+        });
+      }
+
+      if (newEvents.length) {
+        setSetupLog(function (prev) {
+          return newEvents.concat(prev).slice(0, SETUP_LOG_MAX);
+        });
+      }
+    }
+
+    // Run soon after data updates (live tick / bar change)
+    evaluateSetups();
+
+    // And on a steady timer so mid-candle changes still get caught
+    const timer = window.setInterval(evaluateSetups, SCAN_MS);
+    return function () {
+      window.clearInterval(timer);
+    };
   }, [
     scannerOn,
     bars,
@@ -5362,7 +5373,7 @@ return (
               </div>
               <div className="side-flyout-note" style={{ marginBottom: 8 }}>
                 {scannerOn ? "Scanner on — " : "Scanner off — "}
-                records all 3 modes on this chart while the tab is open.
+                checks ~every 12s + on live updates; one entry per mode/side per candle.
               </div>
               {!setupLog.length ? (
                 <div className="side-flyout-note">No setups logged yet.</div>

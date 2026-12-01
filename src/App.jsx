@@ -2315,6 +2315,50 @@ class ErrorBoundary extends React.Component {
 }
 
 
+
+const SETUP_LOG_KEY = "chart_desk_setup_log_v1";
+const SETUP_LOG_MAX = 80;
+
+function loadSetupLog() {
+  try {
+    const raw = localStorage.getItem(SETUP_LOG_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveSetupLog(list) {
+  try {
+    localStorage.setItem(SETUP_LOG_KEY, JSON.stringify(list.slice(0, SETUP_LOG_MAX)));
+  } catch (e) {}
+}
+
+function setupEventKey(symbol, interval, mode, side, barTime) {
+  return [
+    String(symbol || ""),
+    String(interval || ""),
+    String(mode || ""),
+    String(side || ""),
+    String(barTime || ""),
+  ].join("|");
+}
+
+function checklistDigest(setup) {
+  if (!setup || !setup.checklist) return [];
+  return setup.checklist.map(function (c) {
+    return {
+      id: c.id,
+      label: c.label,
+      status: c.status,
+      detail: c.detail || "",
+    };
+  });
+}
+
+
 function AppShell() {
 
   const [authReady, setAuthReady] = useState(false);
@@ -2419,6 +2463,20 @@ function AppShell() {
       return "normal";
     }
   });
+
+  const [scannerOn, setScannerOn] = useState(function () {
+    try {
+      return localStorage.getItem("chart_desk_scanner_on") === "1";
+    } catch (e) {
+      return false;
+    }
+  });
+  const [showSetupLog, setShowSetupLog] = useState(false);
+  const [setupLog, setSetupLog] = useState(function () {
+    return loadSetupLog();
+  });
+  const scannerSeenRef = useRef({});
+  const scannerLastBarRef = useRef(null);
   const [replayOn, setReplayOn] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
   const fullBarsRef = useRef([]);
@@ -2564,6 +2622,16 @@ function AppShell() {
       localStorage.setItem("chart_desk_setup_mode", setupMode);
     } catch (e) {}
   }, [setupMode]);
+
+  useEffect(function () {
+    try {
+      localStorage.setItem("chart_desk_scanner_on", scannerOn ? "1" : "0");
+    } catch (e) {}
+  }, [scannerOn]);
+
+  useEffect(function () {
+    saveSetupLog(setupLog);
+  }, [setupLog]);
 
   useEffect(() => {
     try {
@@ -4334,6 +4402,150 @@ function AppShell() {
 
 
 
+
+  // Setup scanner: log Normal/Middle/Strict suggestions + track level hits
+  useEffect(function () {
+    if (!scannerOn) return undefined;
+    if (!bars || bars.length < 30) return undefined;
+    if (replayOn) return undefined;
+
+    const last = bars[bars.length - 1];
+    if (!last || !Number.isFinite(last.close)) return undefined;
+    const barTime = last.time;
+    const price = last.close;
+
+    // --- Level-hit tracking for open events on this symbol ---
+    setSetupLog(function (prev) {
+      let changed = false;
+      const next = prev.map(function (ev) {
+        if (ev.symbol !== symbol) return ev;
+        if (ev.outcome === "hit" || ev.outcome === "miss") return ev;
+        const touches = Object.assign({}, ev.touches || {});
+        const levels = ev.levels || {};
+        function mark(name, lvl) {
+          if (lvl == null || !Number.isFinite(lvl)) return;
+          if (touches[name]) return;
+          const tol = Math.max(Math.abs(lvl) * 0.001, price * 0.0005);
+          if (Math.abs(price - lvl) <= tol || (last.low <= lvl && last.high >= lvl)) {
+            touches[name] = {
+              at: new Date().toISOString(),
+              price: price,
+              barTime: barTime,
+            };
+            changed = true;
+          }
+        }
+        mark("entry", levels.entry);
+        mark("entryLow", levels.entryLow);
+        mark("entryHigh", levels.entryHigh);
+        mark("stop", levels.stop);
+        mark("t1", levels.t1);
+        mark("t2", levels.t2);
+
+        let outcome = ev.outcome || null;
+        // Auto grade if stop or t1 tagged
+        if (!outcome || outcome === "open") {
+          if (ev.side === "long") {
+            if (touches.stop && !touches.t1) outcome = "miss";
+            else if (touches.t1) outcome = "hit";
+          } else if (ev.side === "short") {
+            if (touches.stop && !touches.t1) outcome = "miss";
+            else if (touches.t1) outcome = "hit";
+          }
+          if (outcome && outcome !== ev.outcome) changed = true;
+        }
+        if (!changed && outcome === ev.outcome) {
+          // still update touches if changed
+        }
+        return Object.assign({}, ev, {
+          touches: touches,
+          outcome: outcome || ev.outcome || "open",
+          lastPrice: price,
+          updatedAt: new Date().toISOString(),
+        });
+      });
+      return changed ? next : prev;
+    });
+
+    // Only evaluate new setups once per bar close time
+    if (scannerLastBarRef.current === barTime) return undefined;
+    scannerLastBarRef.current = barTime;
+
+    const modes = ["normal", "middle", "strict"];
+    const newEvents = [];
+    for (let i = 0; i < modes.length; i++) {
+      const mode = modes[i];
+      let setup = null;
+      try {
+        setup = buildSpotSetup(bars, alignInfo, funding, marketCtx, mode);
+      } catch (e) {
+        continue;
+      }
+      if (!setup || !setup.side) continue;
+
+      const key = setupEventKey(symbol, interval, mode, setup.side, barTime);
+      if (scannerSeenRef.current[key]) continue;
+      scannerSeenRef.current[key] = true;
+
+      const entry =
+        setup.entryHigh != null && setup.entryLow != null
+          ? (Number(setup.entryHigh) + Number(setup.entryLow)) / 2
+          : setup.entryHigh != null
+            ? Number(setup.entryHigh)
+            : null;
+
+      newEvents.push({
+        id: key + "_" + Date.now(),
+        key: key,
+        at: new Date().toISOString(),
+        barTime: barTime,
+        symbol: symbol,
+        interval: interval,
+        mode: mode,
+        side: setup.side,
+        canPin: !!setup.canPin,
+        score: setup.score,
+        tfLabel: setup.tfLabel,
+        price: price,
+        regime: setup.regime
+          ? { label: setup.regime.label, score: setup.regime.score }
+          : null,
+        passed: setup.passed || [],
+        failed: setup.failed || [],
+        checklist: checklistDigest(setup),
+        levels: {
+          entry: entry,
+          entryLow: setup.entryLow != null ? Number(setup.entryLow) : null,
+          entryHigh: setup.entryHigh != null ? Number(setup.entryHigh) : null,
+          stop: setup.stop != null ? Number(setup.stop) : null,
+          t1: setup.t1 != null ? Number(setup.t1) : null,
+          t2: setup.t2 != null ? Number(setup.t2) : null,
+        },
+        touches: {},
+        outcome: "open",
+        note: "",
+      });
+    }
+
+    if (newEvents.length) {
+      setSetupLog(function (prev) {
+        return newEvents.concat(prev).slice(0, SETUP_LOG_MAX);
+      });
+    }
+
+    return undefined;
+  }, [
+    scannerOn,
+    bars,
+    symbol,
+    interval,
+    alignInfo,
+    funding,
+    marketCtx,
+    replayOn,
+  ]);
+
+
   const overlayLegend = useMemo(() => {
     const chips = [];
     if (showPriorDay) chips.push({ id: "pd", label: "PDH/PDL", color: "#f472b6" });
@@ -5060,6 +5272,214 @@ return (
               ? "Middle"
               : "Normal"}
         </button>
+
+
+        <button
+          type="button"
+          className={"interval-btn" + (scannerOn ? " active" : "")}
+          title={
+            scannerOn
+              ? "Setup scanner ON — logging Normal/Middle/Strict on each bar. Click to stop."
+              : "Setup scanner OFF — click to record setups while this chart is open."
+          }
+          style={{
+            fontSize: "0.72rem",
+            padding: "4px 10px",
+            color: scannerOn ? "#39FF14" : undefined,
+            borderColor: scannerOn ? "rgba(57,255,20,0.45)" : undefined,
+          }}
+          onClick={function () {
+            setScannerOn(function (v) {
+              return !v;
+            });
+          }}
+        >
+          {scannerOn ? "Scan·ON" : "Scan"}
+        </button>
+
+        <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+          <button
+            type="button"
+            className={"interval-btn" + (showSetupLog ? " active" : "")}
+            title="Open setup scanner log (hits / levels / modes)"
+            style={{ fontSize: "0.72rem", padding: "4px 10px" }}
+            onClick={function () {
+              setShowSetupLog(function (v) {
+                return !v;
+              });
+            }}
+          >
+            Log{setupLog.length ? " " + Math.min(setupLog.length, 99) : ""}
+          </button>
+          {showSetupLog ? (
+            <div
+              className="side-flyout"
+              style={{
+                position: "absolute",
+                top: "calc(100% + 6px)",
+                left: 0,
+                zIndex: 600,
+                width: 320,
+                maxHeight: 380,
+                overflowY: "auto",
+                padding: 10,
+              }}
+            >
+              <div
+                className="side-flyout-title"
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <span>Setup log</span>
+                <span style={{ display: "inline-flex", gap: 4 }}>
+                  <button
+                    type="button"
+                    className="interval-btn"
+                    style={{ fontSize: "0.6rem", padding: "2px 6px", height: 22 }}
+                    title="Clear all logged setups"
+                    onClick={function () {
+                      setSetupLog([]);
+                      scannerSeenRef.current = {};
+                    }}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    className="interval-btn"
+                    style={{ fontSize: "0.6rem", padding: "2px 6px", height: 22 }}
+                    onClick={function () {
+                      setShowSetupLog(false);
+                    }}
+                  >
+                    ✕
+                  </button>
+                </span>
+              </div>
+              <div className="side-flyout-note" style={{ marginBottom: 8 }}>
+                {scannerOn ? "Scanner on — " : "Scanner off — "}
+                records all 3 modes on this chart while the tab is open.
+              </div>
+              {!setupLog.length ? (
+                <div className="side-flyout-note">No setups logged yet.</div>
+              ) : (
+                setupLog.map(function (ev) {
+                  const touchList = Object.keys(ev.touches || {});
+                  return (
+                    <div
+                      key={ev.id}
+                      className="side-alert-row"
+                      style={{
+                        borderBottom: "1px solid rgba(148,163,184,0.12)",
+                        paddingBottom: 8,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, color: "#e8eef7" }}>
+                        {ev.side === "long" ? "▲" : "▼"}{" "}
+                        {String(ev.mode || "").toUpperCase()} ·{" "}
+                        {displaySymbol(ev.symbol)} · {ev.interval}
+                      </div>
+                      <div className="side-flyout-note">
+                        {ev.at ? new Date(ev.at).toLocaleString() : ""} · px{" "}
+                        {ev.price != null ? Number(ev.price).toPrecision(6) : "—"}
+                        {ev.regime && ev.regime.label
+                          ? " · " + ev.regime.label
+                          : ""}
+                      </div>
+                      <div className="side-flyout-note">
+                        TF {ev.tfLabel || "—"} · score {ev.score != null ? ev.score : "—"}
+                        {ev.canPin ? " · pin OK" : ""}
+                      </div>
+                      {ev.levels && (ev.levels.entry != null || ev.levels.t1 != null) ? (
+                        <div className="side-flyout-note">
+                          Entry{" "}
+                          {ev.levels.entry != null
+                            ? Number(ev.levels.entry).toPrecision(6)
+                            : "—"}
+                          {" · Stop "}
+                          {ev.levels.stop != null
+                            ? Number(ev.levels.stop).toPrecision(6)
+                            : "—"}
+                          {" · T1 "}
+                          {ev.levels.t1 != null
+                            ? Number(ev.levels.t1).toPrecision(6)
+                            : "—"}
+                        </div>
+                      ) : null}
+                      {touchList.length ? (
+                        <div style={{ color: "#39FF14", fontSize: "0.65rem" }}>
+                          Touched: {touchList.join(", ")}
+                        </div>
+                      ) : (
+                        <div className="side-flyout-note">No level touches yet</div>
+                      )}
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: 4,
+                          marginTop: 6,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        {["hit", "miss", "skipped", "open"].map(function (o) {
+                          return (
+                            <button
+                              key={o}
+                              type="button"
+                              className={
+                                "interval-btn" +
+                                (ev.outcome === o ? " active" : "")
+                              }
+                              style={{
+                                fontSize: "0.58rem",
+                                padding: "2px 6px",
+                                height: 20,
+                                textTransform: "capitalize",
+                              }}
+                              onClick={function () {
+                                setSetupLog(function (prev) {
+                                  return prev.map(function (row) {
+                                    if (row.id !== ev.id) return row;
+                                    return Object.assign({}, row, {
+                                      outcome: o,
+                                    });
+                                  });
+                                });
+                              }}
+                            >
+                              {o}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {ev.failed && ev.failed.length ? (
+                        <div
+                          className="side-flyout-note"
+                          style={{ color: "#fca5a5", marginTop: 4 }}
+                        >
+                          Weak: {ev.failed.slice(0, 3).join(" · ")}
+                        </div>
+                      ) : null}
+                      {ev.passed && ev.passed.length ? (
+                        <div
+                          className="side-flyout-note"
+                          style={{ color: "#86efac", marginTop: 2 }}
+                        >
+                          OK: {ev.passed.slice(0, 3).join(" · ")}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : null}
+        </div>
 
         <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
           <button

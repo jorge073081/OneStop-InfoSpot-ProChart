@@ -1236,8 +1236,15 @@ function buildRegime(marketCtx) {
 }
 
 
-function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
-  const strict = !!strictMode;
+function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
+  // setupMode: "normal" | "middle" | "strict"
+  const mode = setupMode === "strict" || setupMode === "middle" || setupMode === "normal"
+    ? setupMode
+    : setupMode
+      ? "strict"
+      : "normal";
+  const strict = mode === "strict" || mode === "middle"; // shared confluence gates
+  const strictRegime = mode === "strict"; // only full strict hard-blocks Cautious longs
   const emptyChecklist = function () {
     return [
       { id: "tech", label: "Tech score", status: "fail", detail: "—" },
@@ -1362,7 +1369,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
     techStatus = strict ? "fail" : "warn";
     failed.push(
       strict
-        ? "Strict: tech score " + score + " needs |score| ≥ 2"
+        ? (mode === "middle" ? "Middle" : "Strict") + ": tech score " + score + " needs |score| ≥ 2"
         : "Tech score only " + score + " (need clearer lean)"
     );
   } else {
@@ -1384,7 +1391,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
     tfStatus = "fail";
     failed.push(
       strict
-        ? "Strict: TF must LEAN ↑ or ↓ (" + tfLabel + ")"
+        ? (mode === "middle" ? "Middle" : "Strict") + ": TF must LEAN ↑ or ↓ (" + tfLabel + ")"
         : "TF alignment mixed/unavailable (" + tfLabel + ")"
     );
   }
@@ -1404,7 +1411,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
     volStatus = "fail";
     failed.push(
       strict && volRatio >= 0.7
-        ? "Strict: volume " + volRatio.toFixed(2) + "× needs ≥ 1.3×"
+        ? (mode === "middle" ? "Middle" : "Strict") + ": volume " + volRatio.toFixed(2) + "× needs ≥ 1.3×"
         : "Volume light (" + volRatio.toFixed(2) + "× avg)"
     );
   } else {
@@ -1564,8 +1571,9 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
       fundingNote: fundingNote,
       liqNote: liqNote,
       canPin: false,
-      strict: strict,
-      modeLabel: strict ? "Strict" : "Normal",
+      strict: mode === "strict",
+      mode: mode,
+      modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : "Normal",
       regime: buildRegime(marketCtx),
       disclaimer: true,
     };
@@ -1575,14 +1583,44 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
   if (volRatio >= 1.3) reasons.push("Volume " + volRatio.toFixed(2) + "× avg (supportive)");
   else if (volRatio < 0.7) reasons.push("Volume light — weaker conviction");
 
-  // Strict extra gates after side chosen
+  // Extra gates after side chosen (middle + strict share most; regime differs)
   if (strict && side) {
-    if (side === "long" && regime && regime.score <= -1) {
+    if (side === "long" && regime && regime.score <= -2) {
+      failed.push(
+        (mode === "middle" ? "Middle" : "Strict") +
+          ": long blocked in hard risk-off (" +
+          regime.label +
+          ")"
+      );
+      side = null;
+    } else if (
+      strictRegime &&
+      side === "long" &&
+      regime &&
+      regime.score <= -1
+    ) {
       failed.push("Strict: long blocked in " + regime.label + " regime");
       side = null;
+    } else if (
+      mode === "middle" &&
+      side === "long" &&
+      regime &&
+      regime.score <= -1 &&
+      regime.score > -2
+    ) {
+      // Cautious: warn only in Middle — do not clear side
+      failed.push(
+        "Middle: Cautious regime — size down (long still allowed)"
+      );
+      reasons.push("Cautious regime warning — reduce size");
     }
     if (side === "short" && regime && regime.score >= 1.5) {
-      failed.push("Strict: short blocked in " + regime.label + " regime");
+      failed.push(
+        (mode === "middle" ? "Middle" : "Strict") +
+          ": short blocked in " +
+          regime.label +
+          " regime"
+      );
       side = null;
     }
     if (side === "long" && fundingCaution && fundingRate != null && fundingRate >= 0.05) {
@@ -1630,8 +1668,9 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
       checklist: checklist,
       breakdown: breakdown,
       canPin: false,
-      strict: strict,
-      modeLabel: strict ? "Strict" : "Normal",
+      strict: mode === "strict",
+      mode: mode,
+      modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : "Normal",
       regime: buildRegime(marketCtx),
       disclaimer: true,
     };
@@ -1725,8 +1764,9 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, strictMode) {
     sizeNote: sizeNote,
     canPin: canPin,
     checksPass: checksPass,
-    strict: strict,
-    modeLabel: strict ? "Strict" : "Normal",
+    strict: mode === "strict",
+      mode: mode,
+    modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : "Normal",
     regime: buildRegime(marketCtx),
     disclaimer: true,
   };
@@ -2368,11 +2408,15 @@ function AppShell() {
   const [showSessions, setShowSessions] = useState(false);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
-  const [setupStrict, setSetupStrict] = useState(function () {
+  const [setupMode, setSetupMode] = useState(function () {
     try {
-      return localStorage.getItem("chart_desk_setup_strict") === "1";
+      const m = localStorage.getItem("chart_desk_setup_mode");
+      if (m === "strict" || m === "middle" || m === "normal") return m;
+      // migrate old boolean key
+      if (localStorage.getItem("chart_desk_setup_strict") === "1") return "strict";
+      return "normal";
     } catch (e) {
-      return false;
+      return "normal";
     }
   });
   const [replayOn, setReplayOn] = useState(false);
@@ -2517,9 +2561,9 @@ function AppShell() {
 
   useEffect(function () {
     try {
-      localStorage.setItem("chart_desk_setup_strict", setupStrict ? "1" : "0");
+      localStorage.setItem("chart_desk_setup_mode", setupMode);
     } catch (e) {}
-  }, [setupStrict]);
+  }, [setupMode]);
 
   useEffect(() => {
     try {
@@ -3970,7 +4014,7 @@ function AppShell() {
   const spotSetup = useMemo(() => {
     if (!showSetup) return null;
     try {
-      return buildSpotSetup(chartBars, alignInfo, funding, marketCtx, setupStrict);
+      return buildSpotSetup(chartBars, alignInfo, funding, marketCtx, setupMode);
     } catch (_) {
       return {
         ok: false,
@@ -3979,7 +4023,7 @@ function AppShell() {
         side: null,
       };
     }
-  }, [showSetup, bars, alignInfo, funding, marketCtx, setupStrict]);
+  }, [showSetup, bars, alignInfo, funding, marketCtx, setupMode]);
 
   const chartOverlays = useMemo(() => {
     const levels = [];
@@ -4975,25 +5019,46 @@ return (
 
         <button
           type="button"
-          className={"interval-btn" + (setupStrict ? " active" : "")}
+          className={
+            "interval-btn" +
+            (setupMode !== "normal" ? " active" : "")
+          }
           title={
-            setupStrict
-              ? "Setup mode: STRICT — harder TF/volume/regime gates. Click for Normal."
-              : "Setup mode: NORMAL — looser gates. Click for Strict."
+            setupMode === "normal"
+              ? "Setup NORMAL — looser gates (signals / exploration). Click → Middle."
+              : setupMode === "middle"
+                ? "Setup MIDDLE — strict confluence; Cautious = warning only; hard risk-off blocks longs. Click → Strict."
+                : "Setup STRICT — full gates including Cautious long block. Click → Normal."
           }
           style={{
             fontSize: "0.72rem",
             padding: "4px 10px",
-            color: setupStrict ? "#fbbf24" : undefined,
-            borderColor: setupStrict ? "rgba(251,191,36,0.5)" : undefined,
+            color:
+              setupMode === "strict"
+                ? "#fbbf24"
+                : setupMode === "middle"
+                  ? "#38bdf8"
+                  : undefined,
+            borderColor:
+              setupMode === "strict"
+                ? "rgba(251,191,36,0.5)"
+                : setupMode === "middle"
+                  ? "rgba(56,189,248,0.5)"
+                  : undefined,
           }}
           onClick={function () {
-            setSetupStrict(function (v) {
-              return !v;
+            setSetupMode(function (m) {
+              if (m === "normal") return "middle";
+              if (m === "middle") return "strict";
+              return "normal";
             });
           }}
         >
-          {setupStrict ? "Strict" : "Normal"}
+          {setupMode === "strict"
+            ? "Strict"
+            : setupMode === "middle"
+              ? "Middle"
+              : "Normal"}
         </button>
 
         <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>

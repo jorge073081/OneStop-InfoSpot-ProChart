@@ -2317,7 +2317,7 @@ class ErrorBoundary extends React.Component {
 
 
 const SETUP_LOG_KEY = "chart_desk_setup_log_v1";
-const SETUP_LOG_MAX = 80;
+const SETUP_LOG_MAX = 150;
 
 function loadSetupLog() {
   try {
@@ -2472,6 +2472,8 @@ function AppShell() {
     }
   });
   const [showSetupLog, setShowSetupLog] = useState(false);
+  const [setupLogFilter, setSetupLogFilter] = useState("hits"); // hits | all | miss | open
+  const [setupLogShowOther, setSetupLogShowOther] = useState(false);
   const [setupLog, setSetupLog] = useState(function () {
     return loadSetupLog();
   });
@@ -4532,7 +4534,20 @@ function AppShell() {
 
       if (newEvents.length) {
         setSetupLog(function (prev) {
-          return newEvents.concat(prev).slice(0, SETUP_LOG_MAX);
+          const merged = newEvents.concat(prev);
+          function isHit(ev) {
+            if (!ev) return false;
+            if (ev.outcome === "hit") return true;
+            const t = ev.touches || {};
+            return !!(t.t1 || t.t2);
+          }
+          if (merged.length <= SETUP_LOG_MAX) return merged;
+          // Prefer keeping hits when trimming long sessions
+          const hits = merged.filter(isHit);
+          const rest = merged.filter(function (ev) {
+            return !isHit(ev);
+          });
+          return hits.concat(rest).slice(0, SETUP_LOG_MAX);
         });
       }
     }
@@ -5330,8 +5345,8 @@ return (
                 top: "calc(100% + 6px)",
                 left: 0,
                 zIndex: 600,
-                width: 320,
-                maxHeight: 380,
+                width: 340,
+                maxHeight: 420,
                 overflowY: "auto",
                 padding: 10,
               }}
@@ -5346,19 +5361,7 @@ return (
                 }}
               >
                 <span>Setup log</span>
-                <span style={{ display: "inline-flex", gap: 4 }}>
-                  <button
-                    type="button"
-                    className="interval-btn"
-                    style={{ fontSize: "0.6rem", padding: "2px 6px", height: 22 }}
-                    title="Clear all logged setups"
-                    onClick={function () {
-                      setSetupLog([]);
-                      scannerSeenRef.current = {};
-                    }}
-                  >
-                    Clear
-                  </button>
+                <span style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
                   <button
                     type="button"
                     className="interval-btn"
@@ -5380,6 +5383,18 @@ return (
                     type="button"
                     className="interval-btn"
                     style={{ fontSize: "0.6rem", padding: "2px 6px", height: 22 }}
+                    title="Clear all logged setups"
+                    onClick={function () {
+                      setSetupLog([]);
+                      scannerSeenRef.current = {};
+                    }}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    className="interval-btn"
+                    style={{ fontSize: "0.6rem", padding: "2px 6px", height: 22 }}
                     onClick={function () {
                       setShowSetupLog(false);
                     }}
@@ -5388,211 +5403,246 @@ return (
                   </button>
                 </span>
               </div>
-              <div className="side-flyout-note" style={{ marginBottom: 8 }}>
-                {scannerOn ? "Scanner on — " : "Scanner off — "}
-                checks ~every 12s + on live updates; one entry per mode/side per candle.
+
+              <div className="side-flyout-note" style={{ marginBottom: 6 }}>
+                {scannerOn ? "Scanner on · " : "Scanner off · "}
+                long sessions: use <b>Hits</b> filter + Keep hits
               </div>
-              {!setupLog.length ? (
-                <div className="side-flyout-note">No setups logged yet.</div>
-              ) : (
-                (function () {
-                  function isHitRow(ev) {
-                    if (!ev) return false;
-                    if (ev.outcome === "hit") return true;
-                    const t = ev.touches || {};
-                    return !!(t.t1 || t.t2);
-                  }
-                  function renderRow(ev) {
-                    const touchList = Object.keys(ev.touches || {});
-                    return (
+
+              {(function () {
+                function isHitRow(ev) {
+                  if (!ev) return false;
+                  if (ev.outcome === "hit") return true;
+                  const t = ev.touches || {};
+                  return !!(t.t1 || t.t2);
+                }
+                function isMissRow(ev) {
+                  return ev && (ev.outcome === "miss" || (ev.touches && ev.touches.stop && !isHitRow(ev)));
+                }
+                const hits = setupLog.filter(isHitRow);
+                const misses = setupLog.filter(isMissRow);
+                const openRows = setupLog.filter(function (ev) {
+                  return !isHitRow(ev) && !isMissRow(ev);
+                });
+                const byMode = { normal: 0, middle: 0, strict: 0 };
+                hits.forEach(function (ev) {
+                  if (byMode[ev.mode] != null) byMode[ev.mode]++;
+                  else byMode[ev.mode] = 1;
+                });
+
+                let visible = setupLog;
+                if (setupLogFilter === "hits") visible = hits;
+                else if (setupLogFilter === "miss") visible = misses;
+                else if (setupLogFilter === "open") visible = openRows;
+
+                function renderRow(ev) {
+                  const touchList = Object.keys(ev.touches || {});
+                  return (
+                    <div
+                      key={ev.id}
+                      className="side-alert-row"
+                      style={{
+                        borderBottom: "1px solid rgba(148,163,184,0.12)",
+                        paddingBottom: 8,
+                        marginBottom: 8,
+                      }}
+                    >
                       <div
-                        key={ev.id}
-                        className="side-alert-row"
                         style={{
-                          borderBottom: "1px solid rgba(148,163,184,0.12)",
-                          paddingBottom: 8,
-                          marginBottom: 8,
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 6,
+                          alignItems: "flex-start",
                         }}
                       >
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            gap: 6,
-                            alignItems: "flex-start",
+                        <div style={{ fontWeight: 600, color: "#e8eef7", flex: 1, fontSize: "0.72rem" }}>
+                          {ev.side === "long" ? "▲" : "▼"}{" "}
+                          {String(ev.mode || "").toUpperCase()} ·{" "}
+                          {displaySymbol(ev.symbol)} · {ev.interval}
+                          {isHitRow(ev) ? (
+                            <span style={{ color: "#39FF14" }}> · HIT</span>
+                          ) : ev.outcome === "miss" ? (
+                            <span style={{ color: "#FF073A" }}> · MISS</span>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          className="interval-btn"
+                          title="Remove this entry"
+                          style={{ fontSize: "0.58rem", padding: "2px 6px", height: 20 }}
+                          onClick={function () {
+                            setSetupLog(function (prev) {
+                              return prev.filter(function (row) {
+                                return row.id !== ev.id;
+                              });
+                            });
                           }}
                         >
-                          <div style={{ fontWeight: 600, color: "#e8eef7", flex: 1 }}>
-                            {ev.side === "long" ? "▲" : "▼"}{" "}
-                            {String(ev.mode || "").toUpperCase()} ·{" "}
-                            {displaySymbol(ev.symbol)} · {ev.interval}
-                            {ev.outcome === "hit" ? (
-                              <span style={{ color: "#39FF14" }}> · HIT</span>
-                            ) : null}
-                          </div>
-                          <button
-                            type="button"
-                            className="interval-btn"
-                            title="Remove this log entry"
-                            style={{
-                              fontSize: "0.58rem",
-                              padding: "2px 6px",
-                              height: 20,
-                              flex: "0 0 auto",
-                            }}
-                            onClick={function () {
-                              setSetupLog(function (prev) {
-                                return prev.filter(function (row) {
-                                  return row.id !== ev.id;
-                                });
-                              });
-                            }}
-                          >
-                            ✕
-                          </button>
-                        </div>
-                        <div className="side-flyout-note">
-                          {ev.at ? new Date(ev.at).toLocaleString() : ""} · px{" "}
-                          {ev.price != null
-                            ? Number(ev.price).toPrecision(6)
-                            : "—"}
-                          {ev.regime && ev.regime.label
-                            ? " · " + ev.regime.label
-                            : ""}
-                        </div>
-                        <div className="side-flyout-note">
-                          TF {ev.tfLabel || "—"} · score{" "}
-                          {ev.score != null ? ev.score : "—"}
-                          {ev.canPin ? " · pin OK" : ""}
+                          ✕
+                        </button>
+                      </div>
+                      <div className="side-flyout-note">
+                        {ev.at ? new Date(ev.at).toLocaleString() : ""} ·{" "}
+                        {ev.price != null ? Number(ev.price).toPrecision(6) : "—"}
+                        {ev.regime && ev.regime.label ? " · " + ev.regime.label : ""}
+                      </div>
+                      <div className="side-flyout-note">
+                        TF {ev.tfLabel || "—"} · score {ev.score != null ? ev.score : "—"}
+                        {touchList.length ? " · touched " + touchList.join(",") : ""}
+                      </div>
+                      <div
+                        style={{
+                          marginTop: 4,
+                          padding: "6px 8px",
+                          borderRadius: 6,
+                          background: "rgba(15, 23, 42, 0.9)",
+                          border: "1px solid rgba(148,163,184,0.15)",
+                          fontSize: "0.68rem",
+                          fontVariantNumeric: "tabular-nums",
+                          color: "#e8eef7",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span style={{ color: "#8b9bb4" }}>Entry</span>
+                          <span>
+                            {ev.levels && ev.levels.entry != null
+                              ? Number(ev.levels.entry).toPrecision(6)
+                              : ev.levels && ev.levels.entryLow != null
+                                ? Number(ev.levels.entryLow).toPrecision(6)
+                                : "—"}
+                          </span>
                         </div>
                         {ev.levels &&
-                        (ev.levels.entry != null || ev.levels.t1 != null) ? (
-                          <div className="side-flyout-note">
-                            Entry{" "}
-                            {ev.levels.entry != null
-                              ? Number(ev.levels.entry).toPrecision(6)
-                              : "—"}
-                            {" · Stop "}
-                            {ev.levels.stop != null
+                        ev.levels.entryLow != null &&
+                        ev.levels.entryHigh != null &&
+                        Math.abs(ev.levels.entryHigh - ev.levels.entryLow) /
+                          Math.max(Math.abs(ev.levels.entryHigh), 1e-9) >
+                          0.0001 ? (
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              color: "#8b9bb4",
+                              fontSize: "0.62rem",
+                            }}
+                          >
+                            <span>Entry zone</span>
+                            <span>
+                              {Number(ev.levels.entryLow).toPrecision(6)} –{" "}
+                              {Number(ev.levels.entryHigh).toPrecision(6)}
+                            </span>
+                          </div>
+                        ) : null}
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span style={{ color: "#FF073A" }}>Stop</span>
+                          <span>
+                            {ev.levels && ev.levels.stop != null
                               ? Number(ev.levels.stop).toPrecision(6)
                               : "—"}
-                            {" · T1 "}
-                            {ev.levels.t1 != null
+                          </span>
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span style={{ color: "#39FF14" }}>Target (T1)</span>
+                          <span>
+                            {ev.levels && ev.levels.t1 != null
                               ? Number(ev.levels.t1).toPrecision(6)
                               : "—"}
+                          </span>
+                        </div>
+                        {ev.levels && ev.levels.t2 != null ? (
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              color: "#86efac",
+                              fontSize: "0.62rem",
+                            }}
+                          >
+                            <span>Target (T2)</span>
+                            <span>{Number(ev.levels.t2).toPrecision(6)}</span>
                           </div>
                         ) : null}
-                        {touchList.length ? (
-                          <div style={{ color: "#39FF14", fontSize: "0.65rem" }}>
-                            Touched: {touchList.join(", ")}
-                          </div>
-                        ) : (
-                          <div className="side-flyout-note">
-                            No level touches yet
-                          </div>
-                        )}
-                        <div
-                          style={{
-                            display: "flex",
-                            gap: 4,
-                            marginTop: 6,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          {["hit", "miss", "skipped", "open"].map(function (o) {
-                            return (
-                              <button
-                                key={o}
-                                type="button"
-                                className={
-                                  "interval-btn" +
-                                  (ev.outcome === o ? " active" : "")
-                                }
-                                style={{
-                                  fontSize: "0.58rem",
-                                  padding: "2px 6px",
-                                  height: 20,
-                                  textTransform: "capitalize",
-                                }}
-                                onClick={function () {
-                                  setSetupLog(function (prev) {
-                                    return prev.map(function (row) {
-                                      if (row.id !== ev.id) return row;
-                                      return Object.assign({}, row, {
-                                        outcome: o,
-                                      });
-                                    });
+                      </div>
+                      <div style={{ display: "flex", gap: 4, marginTop: 4, flexWrap: "wrap" }}>
+                        {["hit", "miss", "skipped", "open"].map(function (o) {
+                          return (
+                            <button
+                              key={o}
+                              type="button"
+                              className={"interval-btn" + (ev.outcome === o ? " active" : "")}
+                              style={{ fontSize: "0.55rem", padding: "2px 5px", height: 18, textTransform: "capitalize" }}
+                              onClick={function () {
+                                setSetupLog(function (prev) {
+                                  return prev.map(function (row) {
+                                    if (row.id !== ev.id) return row;
+                                    return Object.assign({}, row, { outcome: o });
                                   });
-                                }}
-                              >
-                                {o}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {ev.failed && ev.failed.length ? (
-                          <div
-                            className="side-flyout-note"
-                            style={{ color: "#fca5a5", marginTop: 4 }}
-                          >
-                            Weak: {ev.failed.slice(0, 3).join(" · ")}
-                          </div>
-                        ) : null}
-                        {ev.passed && ev.passed.length ? (
-                          <div
-                            className="side-flyout-note"
-                            style={{ color: "#86efac", marginTop: 2 }}
-                          >
-                            OK: {ev.passed.slice(0, 3).join(" · ")}
-                          </div>
-                        ) : null}
+                                });
+                              }}
+                            >
+                              {o}
+                            </button>
+                          );
+                        })}
                       </div>
-                    );
-                  }
-                  const hits = setupLog.filter(isHitRow);
-                  const rest = setupLog.filter(function (ev) {
-                    return !isHitRow(ev);
-                  });
-                  return (
-                    <div>
-                      <div
-                        style={{
-                          fontSize: "0.62rem",
-                          letterSpacing: "0.06em",
-                          textTransform: "uppercase",
-                          color: "#39FF14",
-                          margin: "4px 0 6px",
-                        }}
-                      >
-                        Hits ({hits.length})
-                      </div>
-                      {!hits.length ? (
-                        <div className="side-flyout-note" style={{ marginBottom: 10 }}>
-                          No hits yet (T1 touched or marked Hit).
-                        </div>
-                      ) : (
-                        hits.map(renderRow)
-                      )}
-                      <div
-                        style={{
-                          fontSize: "0.62rem",
-                          letterSpacing: "0.06em",
-                          textTransform: "uppercase",
-                          color: "#8b9bb4",
-                          margin: "10px 0 6px",
-                        }}
-                      >
-                        Open / other ({rest.length})
-                      </div>
-                      {!rest.length ? (
-                        <div className="side-flyout-note">Nothing else logged.</div>
-                      ) : (
-                        rest.map(renderRow)
-                      )}
                     </div>
                   );
-                })()
-              )}
+                }
+
+                return (
+                  <div>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "1fr 1fr 1fr",
+                        gap: 6,
+                        marginBottom: 8,
+                        fontSize: "0.65rem",
+                      }}
+                    >
+                      <div style={{ color: "#39FF14" }}>Hits {hits.length}</div>
+                      <div style={{ color: "#FF073A" }}>Miss {misses.length}</div>
+                      <div style={{ color: "#8b9bb4" }}>Other {openRows.length}</div>
+                    </div>
+                    <div className="side-flyout-note" style={{ marginBottom: 8 }}>
+                      Hit modes — N {byMode.normal || 0} · M {byMode.middle || 0} · S {byMode.strict || 0}
+                      {" · total "}
+                      {setupLog.length}
+                    </div>
+                    <div style={{ display: "flex", gap: 4, marginBottom: 10, flexWrap: "wrap" }}>
+                      {[
+                        { id: "hits", label: "Hits" },
+                        { id: "miss", label: "Miss" },
+                        { id: "open", label: "Open" },
+                        { id: "all", label: "All" },
+                      ].map(function (f) {
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            className={"interval-btn" + (setupLogFilter === f.id ? " active" : "")}
+                            style={{ fontSize: "0.62rem", padding: "3px 8px" }}
+                            onClick={function () {
+                              setSetupLogFilter(f.id);
+                            }}
+                          >
+                            {f.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!visible.length ? (
+                      <div className="side-flyout-note">
+                        Nothing in this filter. Try All, or wait for T1 touches / mark Hit.
+                      </div>
+                    ) : (
+                      visible.map(renderRow)
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           ) : null}
         </div>

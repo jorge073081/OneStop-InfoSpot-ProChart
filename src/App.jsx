@@ -1306,7 +1306,12 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
   const vn = Math.min(20, n);
   for (let i = n - vn; i < n; i++) volAvg += bars[i].volume || 0;
   volAvg = volAvg / vn || 1;
-  const volRatio = (last.volume || 0) / volAvg;
+  // Peak of last 3 bars — live partial candle often has low volume mid-bar
+  let volPeak = last.volume || 0;
+  for (let i = Math.max(0, n - 3); i < n; i++) {
+    if ((bars[i].volume || 0) > volPeak) volPeak = bars[i].volume || 0;
+  }
+  const volRatio = volPeak / volAvg;
 
   let fundingNote = null;
   let fundingCaution = false;
@@ -1346,10 +1351,8 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       pdStatus = "pass";
     } else {
       pdDetail = "Inside prior day range";
-      pdStatus = strict ? "fail" : "warn";
-      if (strict) {
-        /* mid-range chop — strict mode rejects */
-      }
+      // Strict: fail (chop). Middle/Normal: warn only so scans can still surface structure.
+      pdStatus = mode === "strict" ? "fail" : "warn";
     }
   }
 
@@ -1404,14 +1407,20 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
 
   // Volume
   let volStatus = "warn";
-  if (volRatio >= 1.3) {
+  const volNeed = mode === "strict" ? 1.3 : mode === "middle" ? 1.15 : 1.3;
+  if (volRatio >= volNeed) {
     volStatus = "pass";
     passed.push("Volume " + volRatio.toFixed(2) + "× average");
-  } else if (volRatio < 0.7 || (strict && volRatio < 1.3)) {
+  } else if (volRatio < 0.7 || (strict && volRatio < volNeed)) {
     volStatus = "fail";
     failed.push(
       strict && volRatio >= 0.7
-        ? (mode === "middle" ? "Middle" : "Strict") + ": volume " + volRatio.toFixed(2) + "× needs ≥ 1.3×"
+        ? (mode === "middle" ? "Middle" : "Strict") +
+            ": volume " +
+            volRatio.toFixed(2) +
+            "× needs ≥ " +
+            volNeed +
+            "×"
         : "Volume light (" + volRatio.toFixed(2) + "× avg)"
     );
   } else {
@@ -1631,20 +1640,26 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       failed.push("Strict: short blocked — funding depressed");
       side = null;
     }
-    if (side && pdStatus === "fail") {
+    if (side && mode === "strict" && pdStatus === "fail") {
       failed.push("Strict: still inside prior-day range");
       side = null;
     }
     if (side && volStatus !== "pass") {
-      failed.push("Strict: volume must pass");
+      failed.push(
+        (mode === "middle" ? "Middle" : "Strict") + ": volume must pass"
+      );
       side = null;
     }
     if (side && tfStatus !== "pass") {
-      failed.push("Strict: TF must pass");
+      failed.push(
+        (mode === "middle" ? "Middle" : "Strict") + ": TF must pass"
+      );
       side = null;
     }
     if (side && techStatus !== "pass") {
-      failed.push("Strict: tech must pass");
+      failed.push(
+        (mode === "middle" ? "Middle" : "Strict") + ": tech must pass"
+      );
       side = null;
     }
   }
@@ -2474,6 +2489,7 @@ function AppShell() {
   const [showSetupLog, setShowSetupLog] = useState(false);
   const [setupLogFilter, setSetupLogFilter] = useState("hits"); // hits | all | miss | open
   const [setupLogShowOther, setSetupLogShowOther] = useState(false);
+  const [scannerStatus, setScannerStatus] = useState("");
   const [setupLog, setSetupLog] = useState(function () {
     return loadSetupLog();
   });
@@ -4569,13 +4585,37 @@ function AppShell() {
             return !!(t.t1 || t.t2);
           }
           if (merged.length <= SETUP_LOG_MAX) return merged;
-          // Prefer keeping hits when trimming long sessions
           const hits = merged.filter(isHit);
           const rest = merged.filter(function (ev) {
             return !isHit(ev);
           });
           return hits.concat(rest).slice(0, SETUP_LOG_MAX);
         });
+        setScannerStatus(
+          "Logged " +
+            newEvents.length +
+            " · " +
+            newEvents.map(function (e) {
+              return e.mode + " " + e.side;
+            }).join(", ") +
+            " · " +
+            new Date().toLocaleTimeString()
+        );
+      } else {
+        // Lightweight last-check breadcrumb (no log spam)
+        let why = "no side";
+        try {
+          const probe = buildSpotSetup(barsNow, align, fund, mctx, "middle");
+          if (probe && probe.side) why = "middle had side (deduped?)";
+          else if (probe && probe.failed && probe.failed.length)
+            why = probe.failed[0];
+          else if (probe && probe.title) why = probe.title;
+        } catch (e) {
+          why = "probe error";
+        }
+        setScannerStatus(
+          "Checked · " + why + " · " + new Date().toLocaleTimeString()
+        );
       }
     }
 
@@ -5433,7 +5473,10 @@ return (
 
               <div className="side-flyout-note" style={{ marginBottom: 6 }}>
                 {scannerOn ? "Scanner on · " : "Scanner off · "}
-                Middle + Strict only · use Hits filter + Keep hits for long sessions
+                Middle + Strict only · Hits filter for study
+                {scannerStatus ? (
+                  <div style={{ marginTop: 4, color: "#94a3b8" }}>{scannerStatus}</div>
+                ) : null}
               </div>
 
               {(function () {

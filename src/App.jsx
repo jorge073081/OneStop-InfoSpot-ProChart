@@ -2568,53 +2568,22 @@ function AppShell() {
 
   
 
-    // Watchlist marks: enrich API first, then public spot
-  useEffect(() => {
+    // Watchlist marks: public spot only (NO CoinGecko/enrich) — saves API quota
+  useEffect(function () {
     if (!watchlist.length) return undefined;
     let cancelled = false;
-    const run = async () => {
+    const run = async function () {
       const next = {};
       for (let i = 0; i < watchlist.length; i++) {
         if (cancelled) return;
         const sym = watchlist[i];
         let mark = null;
         try {
-          const res = await fetch(
-            "/api/enrich?symbol=" + encodeURIComponent(sym)
-          );
-          if (res.ok) {
-            const en = await res.json();
-            const price =
-              (en.twelvedata && en.twelvedata.price) ||
-              (en.coingecko && en.coingecko.price) ||
-              null;
-            const changePct =
-              en.coingecko && en.coingecko.change24h != null
-                ? en.coingecko.change24h
-                : en.twelvedata && en.twelvedata.percentChange != null
-                  ? en.twelvedata.percentChange
-                  : null;
-            if (price != null && Number.isFinite(Number(price))) {
-              mark = {
-                price: Number(price),
-                changePct: changePct != null ? Number(changePct) : null,
-                source:
-                  (en.twelvedata && en.twelvedata.price != null && "twelvedata") ||
-                  (en.coingecko && "coingecko") ||
-                  "enrich",
-                rank: en.coingecko && en.coingecko.rank,
-              };
-            }
-          }
+          mark = await fetchSpotMark(sym);
         } catch (_) {}
-        if (!mark) {
-          try {
-            mark = await fetchSpotMark(sym);
-          } catch (_) {}
-        }
         if (mark) next[sym] = mark;
         await new Promise(function (r) {
-          window.setTimeout(r, 280);
+          window.setTimeout(r, 400);
         });
       }
       if (!cancelled && Object.keys(next).length) {
@@ -2624,8 +2593,9 @@ function AppShell() {
       }
     };
     run();
-    const timer = window.setInterval(run, 45 * 1000);
-    return () => {
+    // 3 minutes — prices only, not regime
+    const timer = window.setInterval(run, 180 * 1000);
+    return function () {
       cancelled = true;
       window.clearInterval(timer);
     };
@@ -3145,12 +3115,13 @@ function AppShell() {
     };
   }, [showFunding, scannerOn, symbol]);
 
-  // Market context for Analysis / Setup / Scanner — free sources only; never touches chart bars
+  // Market context — CoinGecko/FRED via /api/enrich. Slow poll to protect monthly quota.
   useEffect(() => {
     if (!showAnalysis && !showSetup && !scannerOn) return undefined;
     let cancelled = false;
-    setMarketCtxStatus("Loading market context...");
-    (async () => {
+    const load = async function (isInitial) {
+      if (cancelled) return;
+      if (isInitial) setMarketCtxStatus("Loading market context...");
       try {
         const ctx = await fetchMarketContext(symbol);
         if (cancelled) return;
@@ -3163,13 +3134,18 @@ function AppShell() {
         );
       } catch (e) {
         if (!cancelled) {
-          setMarketCtx(null);
           setMarketCtxStatus(e.message || "Context unavailable");
         }
       }
-    })();
-    return () => {
+    };
+    load(true);
+    // Regime does not need 45s updates — 15 minutes is enough
+    const timer = window.setInterval(function () {
+      load(false);
+    }, 15 * 60 * 1000);
+    return function () {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [showAnalysis, showSetup, scannerOn, symbol]);
 

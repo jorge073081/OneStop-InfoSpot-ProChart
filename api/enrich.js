@@ -1,7 +1,7 @@
 export const config = { runtime: "edge" };
 
 function json(data, status, cacheSec) {
-  const sec = cacheSec != null ? cacheSec : 60;
+  const sec = cacheSec != null ? cacheSec : 900; // 15 min default — regime data is slow-moving
   return new Response(JSON.stringify(data), {
     status: status || 200,
     headers: {
@@ -44,6 +44,50 @@ async function fredSeries(seriesId, apiKey) {
   };
 }
 
+// Skip /search for common bases — cuts CG usage ~50% per enrich
+const CG_ID_MAP = {
+  BTC: "bitcoin",
+  ETH: "ethereum",
+  XRP: "ripple",
+  ADA: "cardano",
+  SOL: "solana",
+  DOGE: "dogecoin",
+  DOT: "polkadot",
+  AVAX: "avalanche-2",
+  LINK: "chainlink",
+  MATIC: "matic-network",
+  POL: "matic-network",
+  LTC: "litecoin",
+  BCH: "bitcoin-cash",
+  ATOM: "cosmos",
+  UNI: "uniswap",
+  AAVE: "aave",
+  NEAR: "near",
+  APT: "aptos",
+  ARB: "arbitrum",
+  OP: "optimism",
+  SUI: "sui",
+  PEPE: "pepe",
+  SHIB: "shiba-inu",
+  TON: "the-open-network",
+  TRX: "tron",
+  XLM: "stellar",
+  ALGO: "algorand",
+  FIL: "filecoin",
+  ICP: "internet-computer",
+  HBAR: "hedera-hashgraph",
+  VET: "vechain",
+  MKR: "maker",
+  CRV: "curve-dao-token",
+  INJ: "injective-protocol",
+  SEI: "sei-network",
+  TIA: "celestia",
+  RENDER: "render-token",
+  FET: "fetch-ai",
+  WIF: "dogwifcoin",
+  BONK: "bonk",
+};
+
 async function coinGeckoContext(base, apiKey) {
   const headers = { Accept: "application/json" };
   const cleanKey = String(apiKey || "").trim();
@@ -51,17 +95,24 @@ async function coinGeckoContext(base, apiKey) {
     headers["x-cg-demo-api-key"] = cleanKey;
   }
 
-  const searchUrl =
-    "https://api.coingecko.com/api/v3/search?query=" + encodeURIComponent(base);
-  const q = await fetch(searchUrl, { headers: headers });
-  if (!q.ok) throw new Error("CoinGecko search " + q.status);
-  const sj = await q.json();
-  const coin = (sj.coins || [])[0];
-  if (!coin || !coin.id) return { notes: ["No CoinGecko match for " + base] };
+  const b = String(base || "").toUpperCase();
+  let coinId = CG_ID_MAP[b] || null;
+
+  // Only hit /search when not in the static map (saves 1 call per known coin)
+  if (!coinId) {
+    const searchUrl =
+      "https://api.coingecko.com/api/v3/search?query=" + encodeURIComponent(base);
+    const q = await fetch(searchUrl, { headers: headers });
+    if (!q.ok) throw new Error("CoinGecko search " + q.status);
+    const sj = await q.json();
+    const coin = (sj.coins || [])[0];
+    if (!coin || !coin.id) return { notes: ["No CoinGecko match for " + base] };
+    coinId = coin.id;
+  }
 
   const mUrl =
     "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=" +
-    encodeURIComponent(coin.id) +
+    encodeURIComponent(coinId) +
     "&price_change_percentage=24h,7d,30d";
   const m = await fetch(mUrl, { headers: headers });
   if (!m.ok) throw new Error("CoinGecko markets " + m.status);

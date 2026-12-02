@@ -4474,7 +4474,7 @@ function AppShell() {
 
       trackLevelHits(price, last, barTime);
 
-      const modes = ["normal", "middle", "strict"];
+      const modes = ["middle", "strict"]; // Normal omitted — too noisy for scanner log
       const newEvents = [];
       for (let i = 0; i < modes.length; i++) {
         const mode = modes[i];
@@ -5424,7 +5424,7 @@ return (
                 const openRows = setupLog.filter(function (ev) {
                   return !isHitRow(ev) && !isMissRow(ev);
                 });
-                const byMode = { normal: 0, middle: 0, strict: 0 };
+                const byMode = { middle: 0, strict: 0 };
                 hits.forEach(function (ev) {
                   if (byMode[ev.mode] != null) byMode[ev.mode]++;
                   else byMode[ev.mode] = 1;
@@ -5607,7 +5607,7 @@ return (
                       <div style={{ color: "#8b9bb4" }}>Other {openRows.length}</div>
                     </div>
                     <div className="side-flyout-note" style={{ marginBottom: 8 }}>
-                      Hit modes — N {byMode.normal || 0} · M {byMode.middle || 0} · S {byMode.strict || 0}
+                      Hit modes — Middle {byMode.middle || 0} · Strict {byMode.strict || 0}
                       {" · total "}
                       {setupLog.length}
                     </div>

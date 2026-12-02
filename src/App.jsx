@@ -4547,7 +4547,7 @@ function AppShell() {
       const align = meta.alignInfo || alignInfo;
       const fund = meta.funding != null ? meta.funding : funding;
       const mctx = meta.marketCtx != null ? meta.marketCtx : marketCtx;
-      const modes = ["middle", "strict"];
+      const modes = ["strict"]; // log Strict only
       const scanTfs = ["15m", "1h"]; // dual scanner — both always
       const newEvents = [];
       const whyBits = [];
@@ -4596,7 +4596,7 @@ function AppShell() {
             continue;
           }
           if (!setup || !setup.side) {
-            if (mode === "middle" && setup && setup.failed && setup.failed[0]) {
+            if (mode === "strict" && setup && setup.failed && setup.failed[0]) {
               whyBits.push(iv + ":" + String(setup.failed[0]).slice(0, 40));
             }
             continue;
@@ -4665,7 +4665,7 @@ function AppShell() {
           return hits.concat(rest).slice(0, SETUP_LOG_MAX);
         });
         setScannerStatus(
-          "Dual 15m+1H · logged " +
+          "Strict 15m+1H · logged " +
             newEvents.length +
             " · " +
             newEvents
@@ -4678,7 +4678,7 @@ function AppShell() {
         );
       } else {
         setScannerStatus(
-          "Dual 15m+1H · " +
+          "Strict dual · " +
             (whyBits[0] || "no side") +
             " · " +
             new Date().toLocaleTimeString()
@@ -5439,8 +5439,8 @@ return (
           className={"interval-btn" + (scannerOn ? " active" : "")}
           title={
             scannerOn
-              ? "Setup scanner ON — dual 15m + 1H, Middle + Strict. Click to stop."
-              : "Setup scanner OFF — click to scan 15m + 1H (Middle/Strict) on this symbol."
+              ? "Setup scanner ON — dual 15m + 1H, STRICT only. Click to stop."
+              : "Setup scanner OFF — click to scan 15m + 1H (Strict only) on this symbol."
           }
           style={{
             fontSize: "0.72rem",
@@ -5540,7 +5540,7 @@ return (
 
               <div className="side-flyout-note" style={{ marginBottom: 6 }}>
                 {scannerOn ? "Scanner on · " : "Scanner off · "}
-                Dual 15m+1H · Middle/Strict · Hits filter for study
+                Strict dual · Strict only · Hits filter for study
                 {scannerStatus ? (
                   <div style={{ marginTop: 4, color: "#94a3b8" }}>{scannerStatus}</div>
                 ) : null}
@@ -5561,7 +5561,7 @@ return (
                 const openRows = setupLog.filter(function (ev) {
                   return !isHitRow(ev) && !isMissRow(ev);
                 });
-                const byMode = { middle: 0, strict: 0 };
+                const byMode = { strict: 0 };
                 hits.forEach(function (ev) {
                   if (byMode[ev.mode] != null) byMode[ev.mode]++;
                   else byMode[ev.mode] = 1;
@@ -5818,7 +5818,7 @@ return (
                       <div style={{ color: "#8b9bb4" }}>Other {openRows.length}</div>
                     </div>
                     <div className="side-flyout-note" style={{ marginBottom: 8 }}>
-                      Hit modes — Middle {byMode.middle || 0} · Strict {byMode.strict || 0}
+                      Hit modes — Strict {byMode.strict || 0}
                       {" · total "}
                       {setupLog.length}
                     </div>

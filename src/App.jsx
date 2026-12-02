@@ -2478,6 +2478,8 @@ function AppShell() {
     return loadSetupLog();
   });
   const scannerSeenRef = useRef({});
+  const scannerBarsRef = useRef(null);
+  const scannerMetaRef = useRef({});
   const scannerLastBarRef = useRef(null);
   const [replayOn, setReplayOn] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
@@ -2630,6 +2632,22 @@ function AppShell() {
       localStorage.setItem("chart_desk_scanner_on", scannerOn ? "1" : "0");
     } catch (e) {}
   }, [scannerOn]);
+
+  useEffect(function () {
+    // New chart context → allow fresh setup keys
+    scannerSeenRef.current = {};
+  }, [symbol, interval]);
+
+  useEffect(function () {
+    scannerBarsRef.current = bars;
+    scannerMetaRef.current = {
+      symbol: symbol,
+      interval: interval,
+      alignInfo: alignInfo,
+      funding: funding,
+      marketCtx: marketCtx,
+    };
+  }, [bars, symbol, interval, alignInfo, funding, marketCtx]);
 
   useEffect(function () {
     saveSetupLog(setupLog);
@@ -3040,7 +3058,7 @@ function AppShell() {
 
   // Funding rate panel — public futures APIs; never touches chart bars
   useEffect(() => {
-    if (!showFunding) return undefined;
+    if (!showFunding && !scannerOn) return undefined;
     let cancelled = false;
     let timer = null;
 
@@ -3069,11 +3087,11 @@ function AppShell() {
       cancelled = true;
       if (timer != null) window.clearInterval(timer);
     };
-  }, [showFunding, symbol]);
+  }, [showFunding, scannerOn, symbol]);
 
-  // Market context for Analysis panel — free sources only; never touches chart bars
+  // Market context for Analysis / Setup / Scanner — free sources only; never touches chart bars
   useEffect(() => {
-    if (!showAnalysis && !showSetup) return undefined;
+    if (!showAnalysis && !showSetup && !scannerOn) return undefined;
     let cancelled = false;
     setMarketCtxStatus("Loading market context...");
     (async () => {
@@ -3097,7 +3115,7 @@ function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, [showAnalysis, showSetup, symbol]);
+  }, [showAnalysis, showSetup, scannerOn, symbol]);
 
   useEffect(() => {
     if (!showMultiTf) return undefined;
@@ -4413,11 +4431,12 @@ function AppShell() {
 
     const SCAN_MS = 12000; // re-evaluate setups ~every 12s while live
 
-    function trackLevelHits(price, last, barTime) {
+    function trackLevelHits(price, last, barTime, sym) {
+      const trackSym = sym || symbol;
       setSetupLog(function (prev) {
         let changed = false;
         const next = prev.map(function (ev) {
-          if (ev.symbol !== symbol) return ev;
+          if (ev.symbol !== trackSym) return ev;
           if (ev.outcome === "hit" || ev.outcome === "miss") return ev;
           const touches = Object.assign({}, ev.touches || {});
           const levels = ev.levels || {};
@@ -4467,12 +4486,20 @@ function AppShell() {
     }
 
     function evaluateSetups() {
-      const last = bars[bars.length - 1];
+      const barsNow = scannerBarsRef.current || bars;
+      if (!barsNow || barsNow.length < 30) return;
+      const last = barsNow[barsNow.length - 1];
       if (!last || !Number.isFinite(last.close)) return;
       const barTime = last.time;
       const price = last.close;
+      const meta = scannerMetaRef.current || {};
+      const sym = meta.symbol || symbol;
+      const iv = meta.interval || interval;
+      const align = meta.alignInfo || alignInfo;
+      const fund = meta.funding != null ? meta.funding : funding;
+      const mctx = meta.marketCtx != null ? meta.marketCtx : marketCtx;
 
-      trackLevelHits(price, last, barTime);
+      trackLevelHits(price, last, barTime, sym);
 
       const modes = ["middle", "strict"]; // Normal omitted — too noisy for scanner log
       const newEvents = [];
@@ -4480,14 +4507,14 @@ function AppShell() {
         const mode = modes[i];
         let setup = null;
         try {
-          setup = buildSpotSetup(bars, alignInfo, funding, marketCtx, mode);
+          setup = buildSpotSetup(barsNow, align, fund, mctx, mode);
         } catch (e) {
           continue;
         }
         if (!setup || !setup.side) continue;
 
         // One log per symbol/TF/mode/side/candle — but can fire mid-candle
-        const key = setupEventKey(symbol, interval, mode, setup.side, barTime);
+        const key = setupEventKey(sym, iv, mode, setup.side, barTime);
         if (scannerSeenRef.current[key]) continue;
         scannerSeenRef.current[key] = true;
 
@@ -4503,8 +4530,8 @@ function AppShell() {
           key: key,
           at: new Date().toISOString(),
           barTime: barTime,
-          symbol: symbol,
-          interval: interval,
+          symbol: sym,
+          interval: iv,
           mode: mode,
           side: setup.side,
           canPin: !!setup.canPin,

@@ -5332,8 +5332,8 @@ return (
           className={"interval-btn" + (scannerOn ? " active" : "")}
           title={
             scannerOn
-              ? "Setup scanner ON — logging Normal/Middle/Strict on each bar. Click to stop."
-              : "Setup scanner OFF — click to record setups while this chart is open."
+              ? "Setup scanner ON — logging Middle + Strict only (Normal off). Click to stop."
+              : "Setup scanner OFF — click to record Middle + Strict setups while this chart is open."
           }
           style={{
             fontSize: "0.72rem",
@@ -5433,7 +5433,7 @@ return (
 
               <div className="side-flyout-note" style={{ marginBottom: 6 }}>
                 {scannerOn ? "Scanner on · " : "Scanner off · "}
-                long sessions: use <b>Hits</b> filter + Keep hits
+                Middle + Strict only · use Hits filter + Keep hits for long sessions
               </div>
 
               {(function () {

@@ -5657,6 +5657,80 @@ return (
                           );
                         })}
                       </div>
+                      {(function () {
+                        const showDetail =
+                          isHitRow(ev) ||
+                          ev.outcome === "miss" ||
+                          setupLogFilter === "hits";
+                        const passed = ev.passed || [];
+                        const failed = ev.failed || [];
+                        const checks = ev.checklist || [];
+                        if (!showDetail && !passed.length && !failed.length && !checks.length) {
+                          return null;
+                        }
+                        return (
+                          <div
+                            style={{
+                              marginTop: 6,
+                              padding: "6px 8px",
+                              borderRadius: 6,
+                              background: isHitRow(ev)
+                                ? "rgba(57,255,20,0.06)"
+                                : "rgba(15,23,42,0.85)",
+                              border: "1px solid rgba(148,163,184,0.12)",
+                              fontSize: "0.62rem",
+                              lineHeight: 1.35,
+                            }}
+                          >
+                            <div
+                              style={{
+                                color: "#94a3b8",
+                                textTransform: "uppercase",
+                                letterSpacing: "0.04em",
+                                marginBottom: 4,
+                                fontSize: "0.58rem",
+                              }}
+                            >
+                              Checklist at signal
+                            </div>
+                            {checks.length
+                              ? checks.map(function (c, idx) {
+                                  const st = c.status || "";
+                                  const col =
+                                    st === "pass"
+                                      ? "#86efac"
+                                      : st === "fail"
+                                        ? "#fca5a5"
+                                        : "#fde68a";
+                                  return (
+                                    <div key={c.id || idx} style={{ color: col }}>
+                                      {st === "pass" ? "✓" : st === "fail" ? "✗" : "•"}{" "}
+                                      {c.label || c.id}
+                                      {c.detail ? " — " + c.detail : ""}
+                                    </div>
+                                  );
+                                })
+                              : null}
+                            {passed.length ? (
+                              <div style={{ color: "#86efac", marginTop: checks.length ? 4 : 0 }}>
+                                <span style={{ color: "#94a3b8" }}>Passed: </span>
+                                {passed.join(" · ")}
+                              </div>
+                            ) : null}
+                            {failed.length ? (
+                              <div style={{ color: "#fca5a5", marginTop: 2 }}>
+                                <span style={{ color: "#94a3b8" }}>Failed / weak: </span>
+                                {failed.join(" · ")}
+                              </div>
+                            ) : null}
+                            {!checks.length && !passed.length && !failed.length ? (
+                              <div style={{ color: "#8b9bb4" }}>
+                                No checklist snapshot stored on this older row.
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 }

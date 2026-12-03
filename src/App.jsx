@@ -4455,13 +4455,12 @@ function AppShell() {
 
 
 
-  // Setup scanner: frequent checks (live ticks + interval), de-dupe per bar/mode/side
+  // Setup scanner: dual 15m+1H Strict — stable timer, always refresh status
   useEffect(function () {
     if (!scannerOn) return undefined;
-    if (!bars || bars.length < 30) return undefined;
     if (replayOn) return undefined;
 
-    const SCAN_MS = 12000; // re-evaluate setups ~every 12s while live
+    const SCAN_MS = 12000;
 
     function trackLevelHits(price, last, barTime, sym) {
       const trackSym = sym || symbol;
@@ -4518,169 +4517,181 @@ function AppShell() {
     }
 
     function evaluateSetups() {
-      const meta = scannerMetaRef.current || {};
-      const sym = meta.symbol || symbol;
-      const align = meta.alignInfo || alignInfo;
-      const fund = meta.funding != null ? meta.funding : funding;
-      const mctx = meta.marketCtx != null ? meta.marketCtx : marketCtx;
-      const modes = ["strict"]; // log Strict only
-      const scanTfs = ["15m", "1h"]; // dual scanner — both always
-      const newEvents = [];
-      const whyBits = [];
+      try {
+        const meta = scannerMetaRef.current || {};
+        const sym = meta.symbol || symbol;
+        const align = meta.alignInfo || alignInfo;
+        const fund = meta.funding != null ? meta.funding : funding;
+        const mctx = meta.marketCtx != null ? meta.marketCtx : marketCtx;
+        const modes = ["strict"];
+        const scanTfs = ["15m", "1h"];
+        const newEvents = [];
+        const whyBits = [];
+        const nowStr = new Date().toLocaleTimeString();
 
-      // Live price from main chart when same symbol (for level hits)
-      const mainBars = scannerBarsRef.current || bars;
-      if (mainBars && mainBars.length) {
-        const lastMain = mainBars[mainBars.length - 1];
-        if (lastMain && Number.isFinite(lastMain.close)) {
-          trackLevelHits(lastMain.close, lastMain, lastMain.time, sym);
+        const mainBars = scannerBarsRef.current || bars;
+        if (mainBars && mainBars.length) {
+          const lastMain = mainBars[mainBars.length - 1];
+          if (lastMain && Number.isFinite(lastMain.close)) {
+            trackLevelHits(lastMain.close, lastMain, lastMain.time, sym);
+          }
         }
-      }
 
-      // Sync current chart TF into cache
-      if (interval === "15m" && mainBars && mainBars.length >= 30) {
-        scannerTfBarsRef.current["15m"] = mainBars;
-      }
-      if (interval === "1h" && mainBars && mainBars.length >= 30) {
-        scannerTfBarsRef.current["1h"] = mainBars;
-      }
+        const curIv = meta.interval || interval;
+        if (curIv === "15m" && mainBars && mainBars.length >= 30) {
+          scannerTfBarsRef.current["15m"] = mainBars;
+        }
+        if (curIv === "1h" && mainBars && mainBars.length >= 30) {
+          scannerTfBarsRef.current["1h"] = mainBars;
+        }
 
-      for (let t = 0; t < scanTfs.length; t++) {
-        const iv = scanTfs[t];
-        let barsTf = scannerTfBarsRef.current[iv];
-        if ((!barsTf || barsTf.length < 30) && interval === iv && mainBars && mainBars.length >= 30) {
-          barsTf = mainBars;
-        }
-        if (!barsTf || barsTf.length < 30) {
-          whyBits.push(iv + ":no bars");
-          continue;
-        }
-        const last = barsTf[barsTf.length - 1];
-        if (!last || !Number.isFinite(last.close)) {
-          whyBits.push(iv + ":bad last");
-          continue;
-        }
-        const barTime = last.time;
-        const price = last.close;
-
-        for (let i = 0; i < modes.length; i++) {
-          const mode = modes[i];
-          let setup = null;
-          try {
-            setup = buildSpotSetup(barsTf, align, fund, mctx, mode);
-          } catch (e) {
+        for (let t = 0; t < scanTfs.length; t++) {
+          const iv = scanTfs[t];
+          let barsTf = scannerTfBarsRef.current[iv];
+          if (
+            (!barsTf || barsTf.length < 30) &&
+            curIv === iv &&
+            mainBars &&
+            mainBars.length >= 30
+          ) {
+            barsTf = mainBars;
+          }
+          if (!barsTf || barsTf.length < 30) {
+            whyBits.push(iv + ": waiting for bars");
             continue;
           }
-          if (!setup || !setup.side) {
-            if (mode === "strict" && setup && setup.failed && setup.failed[0]) {
-              whyBits.push(iv + ":" + String(setup.failed[0]).slice(0, 40));
+          const last = barsTf[barsTf.length - 1];
+          if (!last || !Number.isFinite(last.close)) {
+            whyBits.push(iv + ": bad candle");
+            continue;
+          }
+          const barTime = last.time;
+          const price = last.close;
+
+          for (let i = 0; i < modes.length; i++) {
+            const mode = modes[i];
+            let setup = null;
+            try {
+              setup = buildSpotSetup(barsTf, align, fund, mctx, mode);
+            } catch (err) {
+              whyBits.push(iv + ": setup error");
+              continue;
             }
-            continue;
+            if (!setup || !setup.side) {
+              if (setup && setup.failed && setup.failed.length) {
+                whyBits.push(iv + ": " + String(setup.failed[0]).slice(0, 48));
+              } else if (setup && setup.title) {
+                whyBits.push(iv + ": " + String(setup.title).slice(0, 40));
+              } else {
+                whyBits.push(iv + ": no side");
+              }
+              continue;
+            }
+
+            const key = setupEventKey(sym, iv, mode, setup.side, barTime);
+            if (scannerSeenRef.current[key]) {
+              whyBits.push(iv + ": already logged this bar");
+              continue;
+            }
+            scannerSeenRef.current[key] = true;
+
+            const entry =
+              setup.entryHigh != null && setup.entryLow != null
+                ? (Number(setup.entryHigh) + Number(setup.entryLow)) / 2
+                : setup.entryHigh != null
+                  ? Number(setup.entryHigh)
+                  : null;
+
+            newEvents.push({
+              id: key + "_" + Date.now(),
+              key: key,
+              at: new Date().toISOString(),
+              barTime: barTime,
+              symbol: sym,
+              interval: iv,
+              mode: mode,
+              side: setup.side,
+              canPin: !!setup.canPin,
+              score: setup.score,
+              tfLabel: setup.tfLabel,
+              price: price,
+              regime: setup.regime
+                ? { label: setup.regime.label, score: setup.regime.score }
+                : null,
+              passed: setup.passed || [],
+              failed: setup.failed || [],
+              checklist: checklistDigest(setup),
+              levels: {
+                entry: entry,
+                entryLow:
+                  setup.entryLow != null ? Number(setup.entryLow) : null,
+                entryHigh:
+                  setup.entryHigh != null ? Number(setup.entryHigh) : null,
+                stop: setup.stop != null ? Number(setup.stop) : null,
+                t1: setup.t1 != null ? Number(setup.t1) : null,
+                t2: setup.t2 != null ? Number(setup.t2) : null,
+              },
+              touches: {},
+              outcome: "open",
+              note: "",
+              scannedAt: "dual",
+            });
           }
-
-          const key = setupEventKey(sym, iv, mode, setup.side, barTime);
-          if (scannerSeenRef.current[key]) continue;
-          scannerSeenRef.current[key] = true;
-
-          const entry =
-            setup.entryHigh != null && setup.entryLow != null
-              ? (Number(setup.entryHigh) + Number(setup.entryLow)) / 2
-              : setup.entryHigh != null
-                ? Number(setup.entryHigh)
-                : null;
-
-          newEvents.push({
-            id: key + "_" + Date.now(),
-            key: key,
-            at: new Date().toISOString(),
-            barTime: barTime,
-            symbol: sym,
-            interval: iv,
-            mode: mode,
-            side: setup.side,
-            canPin: !!setup.canPin,
-            score: setup.score,
-            tfLabel: setup.tfLabel,
-            price: price,
-            regime: setup.regime
-              ? { label: setup.regime.label, score: setup.regime.score }
-              : null,
-            passed: setup.passed || [],
-            failed: setup.failed || [],
-            checklist: checklistDigest(setup),
-            levels: {
-              entry: entry,
-              entryLow: setup.entryLow != null ? Number(setup.entryLow) : null,
-              entryHigh: setup.entryHigh != null ? Number(setup.entryHigh) : null,
-              stop: setup.stop != null ? Number(setup.stop) : null,
-              t1: setup.t1 != null ? Number(setup.t1) : null,
-              t2: setup.t2 != null ? Number(setup.t2) : null,
-            },
-            touches: {},
-            outcome: "open",
-            note: "",
-            scannedAt: "dual",
-          });
         }
-      }
 
-      if (newEvents.length) {
-        setSetupLog(function (prev) {
-          const merged = newEvents.concat(prev);
-          function isHit(ev) {
-            if (!ev) return false;
-            if (ev.outcome === "hit") return true;
-            const t = ev.touches || {};
-            return !!(t.t1 || t.t2);
-          }
-          if (merged.length <= SETUP_LOG_MAX) return merged;
-          const hits = merged.filter(isHit);
-          const rest = merged.filter(function (ev) {
-            return !isHit(ev);
+        if (newEvents.length) {
+          setSetupLog(function (prev) {
+            const merged = newEvents.concat(prev);
+            function isHit(ev) {
+              if (!ev) return false;
+              if (ev.outcome === "hit") return true;
+              const t = ev.touches || {};
+              return !!(t.t1 || t.t2);
+            }
+            if (merged.length <= SETUP_LOG_MAX) return merged;
+            const hits = merged.filter(isHit);
+            const rest = merged.filter(function (ev) {
+              return !isHit(ev);
+            });
+            return hits.concat(rest).slice(0, SETUP_LOG_MAX);
           });
-          return hits.concat(rest).slice(0, SETUP_LOG_MAX);
-        });
+          setScannerStatus(
+            "Checking · logged " +
+              newEvents.length +
+              " · " +
+              newEvents
+                .map(function (e) {
+                  return e.interval + " " + e.side;
+                })
+                .join(", ") +
+              " · " +
+              nowStr
+          );
+        } else {
+          setScannerStatus(
+            "Checking · " +
+              (whyBits.slice(0, 2).join(" · ") || "no strict side") +
+              " · " +
+              nowStr
+          );
+        }
+      } catch (e) {
         setScannerStatus(
-          "Strict 15m+1H · logged " +
-            newEvents.length +
-            " · " +
-            newEvents
-              .map(function (e) {
-                return e.interval + " " + e.mode + " " + e.side;
-              })
-              .join(", ") +
-            " · " +
-            new Date().toLocaleTimeString()
-        );
-      } else {
-        setScannerStatus(
-          "Strict dual · " +
-            (whyBits[0] || "no side") +
+          "Checking · error " +
+            (e && e.message ? e.message : "unknown") +
             " · " +
             new Date().toLocaleTimeString()
         );
       }
     }
 
-    // Run soon after data updates (live tick / bar change)
     evaluateSetups();
-
-    // And on a steady timer so mid-candle changes still get caught
     const timer = window.setInterval(evaluateSetups, SCAN_MS);
     return function () {
       window.clearInterval(timer);
     };
-  }, [
-    scannerOn,
-    bars,
-    symbol,
-    interval,
-    alignInfo,
-    funding,
-    marketCtx,
-    replayOn,
-  ]);
-
+    // Stable deps: data read from refs so live ticks don't kill the timer
+  }, [scannerOn, symbol, replayOn]);
 
   const overlayLegend = useMemo(() => {
     const chips = [];

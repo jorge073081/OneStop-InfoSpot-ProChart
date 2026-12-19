@@ -1237,12 +1237,14 @@ function buildRegime(marketCtx) {
 
 
 function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
-  // setupMode: "normal" | "middle" | "strict"
-  const mode = setupMode === "strict" || setupMode === "middle" || setupMode === "normal"
+  // setupMode: "normal" | "middle" | "strict" | "arm"
+  // arm = softer early map (not a full trigger)
+  const mode = setupMode === "strict" || setupMode === "middle" || setupMode === "normal" || setupMode === "arm"
     ? setupMode
     : setupMode
       ? "strict"
       : "normal";
+  const isArm = mode === "arm";
   const strict = mode === "strict" || mode === "middle"; // shared confluence gates
   const strictRegime = mode === "strict"; // only full strict hard-blocks Cautious longs
   const emptyChecklist = function () {
@@ -1350,9 +1352,19 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       pdDetail = "Below PDL " + Number(pd.low).toPrecision(6);
       pdStatus = "pass";
     } else {
-      pdDetail = "Inside prior day range";
-      // Strict: fail (chop). Middle/Normal: warn only so scans can still surface structure.
-      pdStatus = mode === "strict" ? "fail" : "warn";
+      const nearBand = Math.max(Math.abs(price) * 0.004, (pd.high - pd.low) * 0.05 || 0);
+      const nearHigh = price >= pd.high - nearBand;
+      const nearLow = price <= pd.low + nearBand;
+      if (isArm && (nearHigh || nearLow)) {
+        pdDetail = nearHigh
+          ? "Near PDH " + Number(pd.high).toPrecision(6) + " (arm)"
+          : "Near PDL " + Number(pd.low).toPrecision(6) + " (arm)";
+        pdStatus = "pass";
+      } else {
+        pdDetail = "Inside prior day range";
+        // Strict: fail (chop). Arm/Middle/Normal: warn only so scans can still surface structure.
+        pdStatus = mode === "strict" ? "fail" : "warn";
+      }
     }
   }
 
@@ -1369,12 +1381,17 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
     techStatus = "pass";
     passed.push("Tech score " + score + " (bearish)");
   } else if (Math.abs(score) >= 1.5) {
-    techStatus = strict ? "fail" : "warn";
-    failed.push(
-      strict
-        ? (mode === "middle" ? "Middle" : "Strict") + ": tech score " + score + " needs |score| ≥ 2"
-        : "Tech score only " + score + " (need clearer lean)"
-    );
+    if (isArm) {
+      techStatus = "pass";
+      passed.push("Tech score " + score + " (arm soft)");
+    } else {
+      techStatus = strict ? "fail" : "warn";
+      failed.push(
+        strict
+          ? (mode === "middle" ? "Middle" : "Strict") + ": tech score " + score + " needs |score| ≥ 2"
+          : "Tech score only " + score + " (need clearer lean)"
+      );
+    }
   } else {
     failed.push("Tech score " + score + " too neutral");
   }
@@ -1407,7 +1424,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
 
   // Volume
   let volStatus = "warn";
-  const volNeed = mode === "strict" ? 1.3 : mode === "middle" ? 1.15 : 1.3;
+  const volNeed = mode === "strict" ? 1.3 : mode === "middle" ? 1.15 : mode === "arm" ? 1.2 : 1.3;
   if (volRatio >= volNeed) {
     volStatus = "pass";
     passed.push("Volume " + volRatio.toFixed(2) + "× average");
@@ -1525,7 +1542,23 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
 
   let reasons = [];
 
-  if (strict) {
+  if (isArm) {
+    // ARM: softer early map — LEAN TF + mild/strong score + structure preference
+    if ((score >= 2 || score >= 1.5) && tfTone === "up") {
+      side = "long";
+      reasons.push("Arm: tech " + score + " + TF ↑");
+    } else if ((score <= -2 || score <= -1.5) && tfTone === "down") {
+      side = "short";
+      reasons.push("Arm: tech " + score + " + TF ↓");
+    } else {
+      if (tfTone !== "up" && tfTone !== "down") {
+        failed.push("Arm: need TF LEAN ↑ or ↓");
+      }
+      if (Math.abs(score) < 1.5) {
+        failed.push("Arm: |tech score| needs ≥ 1.5");
+      }
+    }
+  } else if (strict) {
     // Strict: need clear tech AND matching TF lean (no mild path)
     if (score >= 2 && tfTone === "up") {
       side = "long";
@@ -1582,7 +1615,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       canPin: false,
       strict: mode === "strict",
       mode: mode,
-      modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : "Normal",
+      modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : mode === "arm" ? "Arm" : "Normal",
       regime: buildRegime(marketCtx),
       disclaimer: true,
     };
@@ -1593,6 +1626,25 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
   else if (volRatio < 0.7) reasons.push("Volume light — weaker conviction");
 
   // Extra gates after side chosen (middle + strict share most; regime differs)
+  if (isArm && side) {
+    if (volStatus !== "pass") {
+      failed.push("Arm: volume must be ≥ 1.2×");
+      side = null;
+    }
+    if (tfStatus !== "pass") {
+      failed.push("Arm: TF must LEAN");
+      side = null;
+    }
+    if (techStatus !== "pass") {
+      failed.push("Arm: tech must pass soft gate");
+      side = null;
+    }
+    // Prefer structure: outside or near PDH/PDL (pdStatus pass from near-band logic)
+    if (side && pd && pdStatus === "fail") {
+      failed.push("Arm: not near/outside prior-day levels");
+      side = null;
+    }
+  }
   if (strict && side) {
     if (side === "long" && regime && regime.score <= -2) {
       failed.push(
@@ -1685,7 +1737,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       canPin: false,
       strict: mode === "strict",
       mode: mode,
-      modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : "Normal",
+      modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : mode === "arm" ? "Arm" : "Normal",
       regime: buildRegime(marketCtx),
       disclaimer: true,
     };
@@ -1743,9 +1795,10 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
   }).length;
   const regimeHard = regime && regime.score <= -2;
 
-  const minPass = strict ? 4 : 2;
+  const minPass = strict ? 4 : isArm ? 3 : 2;
   const canPin =
     !!side &&
+    !isArm &&
     checksPass >= minPass &&
     !regimeHard &&
     (!strict || (techStatus === "pass" && tfStatus === "pass" && volStatus === "pass"));
@@ -1757,7 +1810,11 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
   return {
     ok: true,
     side: side,
-    title: side === "long" ? "Spot long setup (suggestion)" : "Spot short setup (suggestion)",
+    title: isArm
+      ? (side === "long" ? "Arm long (early map)" : "Arm short (early map)")
+      : side === "long"
+        ? "Spot long setup (suggestion)"
+        : "Spot short setup (suggestion)",
     detail: tech.summary || "",
     price: price,
     score: score,
@@ -1780,8 +1837,9 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
     canPin: canPin,
     checksPass: checksPass,
     strict: mode === "strict",
-      mode: mode,
-    modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : "Normal",
+    mode: mode,
+    modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : mode === "arm" ? "Arm" : "Normal",
+    stage: isArm ? "arm" : "trigger",
     regime: buildRegime(marketCtx),
     disclaimer: true,
   };
@@ -2494,6 +2552,8 @@ function AppShell() {
     return loadSetupLog();
   });
   const scannerSeenRef = useRef({});
+  const scannerMissCooldownRef = useRef({}); // symbol|side -> unix barTime of last miss
+  const setupLogRef = useRef([]);
   const scannerBarsRef = useRef(null);
   const scannerMetaRef = useRef({});
   const scannerTfBarsRef = useRef({ "15m": null, "1h": null });
@@ -2676,6 +2736,7 @@ function AppShell() {
   }, [bars, symbol, interval, alignInfo, funding, marketCtx]);
 
   useEffect(function () {
+    setupLogRef.current = setupLog || [];
     saveSetupLog(setupLog);
   }, [setupLog]);
 
@@ -4523,11 +4584,28 @@ function AppShell() {
         const align = meta.alignInfo || alignInfo;
         const fund = meta.funding != null ? meta.funding : funding;
         const mctx = meta.marketCtx != null ? meta.marketCtx : marketCtx;
-        const modes = ["strict"];
-        const scanTfs = ["15m", "1h"];
+        // Refresh miss cooldowns from current outcomes
+        try {
+          const logSnap = setupLogRef.current || [];
+          for (let li = 0; li < logSnap.length; li++) {
+            const ev = logSnap[li];
+            if (!ev || ev.outcome !== "miss" || !ev.side) continue;
+            const ck = String(ev.symbol || "") + "|" + String(ev.side);
+            const bt = Number(ev.barTime) || 0;
+            const prevCd = scannerMissCooldownRef.current[ck] || 0;
+            if (bt > prevCd) scannerMissCooldownRef.current[ck] = bt;
+          }
+        } catch (_) {}
+
+        // ARM on 15m (early map); TRIGGER = strict on 15m + 1h (1h preferred for less spam)
+        const scanPlan = [
+          { iv: "15m", modes: ["arm", "strict"] },
+          { iv: "1h", modes: ["strict"] },
+        ];
         const newEvents = [];
         const whyBits = [];
         const nowStr = new Date().toLocaleTimeString();
+        const MISS_COOLDOWN_SEC = 3600;
 
         const mainBars = scannerBarsRef.current || bars;
         if (mainBars && mainBars.length) {
@@ -4545,8 +4623,9 @@ function AppShell() {
           scannerTfBarsRef.current["1h"] = mainBars;
         }
 
-        for (let t = 0; t < scanTfs.length; t++) {
-          const iv = scanTfs[t];
+        for (let t = 0; t < scanPlan.length; t++) {
+          const iv = scanPlan[t].iv;
+          const modes = scanPlan[t].modes;
           let barsTf = scannerTfBarsRef.current[iv];
           if (
             (!barsTf || barsTf.length < 30) &&
@@ -4574,23 +4653,33 @@ function AppShell() {
             try {
               setup = buildSpotSetup(barsTf, align, fund, mctx, mode);
             } catch (err) {
-              whyBits.push(iv + ": setup error");
+              whyBits.push(iv + "/" + mode + ": setup error");
               continue;
             }
             if (!setup || !setup.side) {
               if (setup && setup.failed && setup.failed.length) {
-                whyBits.push(iv + ": " + String(setup.failed[0]).slice(0, 48));
+                whyBits.push(iv + "/" + mode + ": " + String(setup.failed[0]).slice(0, 44));
               } else if (setup && setup.title) {
-                whyBits.push(iv + ": " + String(setup.title).slice(0, 40));
+                whyBits.push(iv + "/" + mode + ": " + String(setup.title).slice(0, 36));
               } else {
-                whyBits.push(iv + ": no side");
+                whyBits.push(iv + "/" + mode + ": no side");
               }
               continue;
             }
 
+            // After a MISS on this symbol+side, skip ARM for cooldown window
+            if (mode === "arm") {
+              const ck = String(sym) + "|" + String(setup.side);
+              const lastMiss = scannerMissCooldownRef.current[ck] || 0;
+              if (lastMiss && barTime - lastMiss < MISS_COOLDOWN_SEC) {
+                whyBits.push(iv + ": arm cooldown after miss");
+                continue;
+              }
+            }
+
             const key = setupEventKey(sym, iv, mode, setup.side, barTime);
             if (scannerSeenRef.current[key]) {
-              whyBits.push(iv + ": already logged this bar");
+              whyBits.push(iv + "/" + mode + ": already logged");
               continue;
             }
             scannerSeenRef.current[key] = true;
@@ -4602,14 +4691,40 @@ function AppShell() {
                   ? Number(setup.entryHigh)
                   : null;
 
+            const evId = key + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+            const stage = mode === "arm" ? "arm" : "trigger";
+
+            // Link trigger → open arm same symbol+side (most recent open arm without trigger link)
+            let armedId = null;
+            if (stage === "trigger") {
+              try {
+                const openArm = (setupLogRef.current || [])
+                  .concat(newEvents)
+                  .find(function (e) {
+                    return (
+                      e &&
+                      e.stage === "arm" &&
+                      e.symbol === sym &&
+                      e.side === setup.side &&
+                      (e.outcome === "open" || !e.outcome) &&
+                      !e.triggerId
+                    );
+                  });
+                if (openArm) armedId = openArm.id;
+              } catch (_) {}
+            }
+
             newEvents.push({
-              id: key + "_" + Date.now(),
+              id: evId,
               key: key,
               at: new Date().toISOString(),
               barTime: barTime,
               symbol: sym,
               interval: iv,
               mode: mode,
+              stage: stage,
+              armedId: armedId,
+              triggerId: null,
               side: setup.side,
               canPin: !!setup.canPin,
               score: setup.score,
@@ -4633,15 +4748,57 @@ function AppShell() {
               },
               touches: {},
               outcome: "open",
-              note: "",
-              scannedAt: "dual",
+              note: stage === "arm" ? "early map — not a full trigger" : "",
+              scannedAt: "dual-arm-trigger",
             });
+          }
+        }
+
+        // Back-link arms that were matched by a trigger in this batch
+        for (let ni = 0; ni < newEvents.length; ni++) {
+          const tr = newEvents[ni];
+          if (tr.stage !== "trigger" || !tr.armedId) continue;
+          for (let aj = 0; aj < newEvents.length; aj++) {
+            if (newEvents[aj].id === tr.armedId) {
+              newEvents[aj] = Object.assign({}, newEvents[aj], {
+                triggerId: tr.id,
+                note: "armed → triggered",
+              });
+            }
           }
         }
 
         if (newEvents.length) {
           setSetupLog(function (prev) {
-            const merged = newEvents.concat(prev);
+            // Link new triggers to existing open arms in the log
+            const linkedEvents = newEvents.map(function (ev) {
+              if (ev.stage !== "trigger" || ev.armedId) return ev;
+              const openArm = (prev || []).find(function (e) {
+                return (
+                  e &&
+                  e.stage === "arm" &&
+                  e.symbol === ev.symbol &&
+                  e.side === ev.side &&
+                  (e.outcome === "open" || !e.outcome) &&
+                  !e.triggerId
+                );
+              });
+              if (!openArm) return ev;
+              return Object.assign({}, ev, { armedId: openArm.id });
+            });
+            let merged = linkedEvents.concat(prev || []);
+            // Stamp triggerId on arms that were linked
+            merged = merged.map(function (e) {
+              if (!e || e.stage !== "arm" || e.triggerId) return e;
+              const tr = linkedEvents.find(function (t) {
+                return t.stage === "trigger" && t.armedId === e.id;
+              });
+              if (!tr) return e;
+              return Object.assign({}, e, {
+                triggerId: tr.id,
+                note: "armed → triggered",
+              });
+            });
             function isHit(ev) {
               if (!ev) return false;
               if (ev.outcome === "hit") return true;
@@ -4661,7 +4818,13 @@ function AppShell() {
               " · " +
               newEvents
                 .map(function (e) {
-                  return e.interval + " " + e.side;
+                  return (
+                    (e.stage === "arm" ? "ARM" : "TRIG") +
+                    " " +
+                    e.interval +
+                    " " +
+                    e.side
+                  );
                 })
                 .join(", ") +
               " · " +
@@ -4670,7 +4833,7 @@ function AppShell() {
         } else {
           setScannerStatus(
             "Checking · " +
-              (whyBits.slice(0, 2).join(" · ") || "no strict side") +
+              (whyBits.slice(0, 2).join(" · ") || "no arm/trigger") +
               " · " +
               nowStr
           );
@@ -5426,8 +5589,8 @@ return (
           className={"interval-btn" + (scannerOn ? " active" : "")}
           title={
             scannerOn
-              ? "Setup scanner ON — dual 15m + 1H, STRICT only. Click to stop."
-              : "Setup scanner OFF — click to scan 15m + 1H (Strict only) on this symbol."
+              ? "Setup scanner ON — 15m ARM + Strict trigger (15m/1H). Click to stop."
+              : "Setup scanner OFF — click to scan ARM (15m) + Strict trigger (15m/1H)."
           }
           style={{
             fontSize: "0.72rem",
@@ -5581,8 +5744,16 @@ return (
                       >
                         <div style={{ fontWeight: 600, color: "#e8eef7", flex: 1, fontSize: "0.72rem" }}>
                           {ev.side === "long" ? "▲" : "▼"}{" "}
-                          {String(ev.mode || "").toUpperCase()} ·{" "}
-                          {displaySymbol(ev.symbol)} · {ev.interval}
+                          {ev.stage === "arm"
+                            ? "ARM"
+                            : String(ev.mode || "strict").toUpperCase()}{" "}
+                          · {displaySymbol(ev.symbol)} · {ev.interval}
+                          {ev.stage === "arm" && ev.triggerId ? (
+                            <span style={{ color: "#38bdf8" }}> · →TRIG</span>
+                          ) : null}
+                          {ev.stage === "trigger" && ev.armedId ? (
+                            <span style={{ color: "#38bdf8" }}> · from ARM</span>
+                          ) : null}
                           {isHitRow(ev) ? (
                             <span style={{ color: "#39FF14" }}> · HIT</span>
                           ) : ev.outcome === "miss" ? (
@@ -5613,6 +5784,7 @@ return (
                       <div className="side-flyout-note">
                         TF {ev.tfLabel || "—"} · score {ev.score != null ? ev.score : "—"}
                         {touchList.length ? " · touched " + touchList.join(",") : ""}
+                        {ev.note ? " · " + ev.note : ""}
                       </div>
                       <div
                         style={{

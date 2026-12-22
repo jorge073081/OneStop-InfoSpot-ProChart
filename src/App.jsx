@@ -1349,12 +1349,23 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
   if (pd) {
     if (price > pd.high) {
       pdDetail = "Above PDH " + Number(pd.high).toPrecision(6);
-      pdStatus = "pass";
       pdApproach = "high";
+      // ARM is pre-break only — outside is Strict territory
+      if (isArm) {
+        pdStatus = "fail";
+        pdDetail = "Already above PDH " + Number(pd.high).toPrecision(6) + " — ARM pre-break only";
+      } else {
+        pdStatus = "pass";
+      }
     } else if (price < pd.low) {
       pdDetail = "Below PDL " + Number(pd.low).toPrecision(6);
-      pdStatus = "pass";
       pdApproach = "low";
+      if (isArm) {
+        pdStatus = "fail";
+        pdDetail = "Already below PDL " + Number(pd.low).toPrecision(6) + " — ARM pre-break only";
+      } else {
+        pdStatus = "pass";
+      }
     } else {
       const range = Math.max(pd.high - pd.low, Math.abs(price) * 0.001);
       const mid = (pd.high + pd.low) / 2;
@@ -1658,10 +1669,13 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       failed.push("Arm: tech must pass (|score| ≥ 2)");
       side = null;
     }
-    // Pre-move structure: must be approaching the matching side of the prior day
+    // Pre-break structure only: approach/near PDH/PDL while STILL INSIDE the day range
     if (side && pd) {
-      if (pdStatus !== "pass") {
-        failed.push("Arm: need approach/near/outside PDH/PDL");
+      if (price > pd.high || price < pd.low) {
+        failed.push("Arm: already outside prior day — pre-break only (Strict handles break)");
+        side = null;
+      } else if (pdStatus !== "pass") {
+        failed.push("Arm: need upper/lower approach or near PDH/PDL (not mid-range)");
         side = null;
       } else if (side === "long" && pdApproach === "low") {
         failed.push("Arm long: price leaning PDL — wait for upper range / PDH approach");
@@ -2580,6 +2594,8 @@ function AppShell() {
   });
   const scannerSeenRef = useRef({});
   const scannerMissCooldownRef = useRef({}); // symbol|side -> unix barTime of last miss
+  // After first STRICT while outside PD, block more ARM/STRICT on that side until price re-enters day range
+  const scannerBreakoutLockRef = useRef({}); // symbol|side -> { locked: true, dir: "high"|"low" }
   const setupLogRef = useRef([]);
   const scannerBarsRef = useRef(null);
   const scannerMetaRef = useRef({});
@@ -4704,6 +4720,34 @@ function AppShell() {
               }
             }
 
+            // Breakout episode lock: one STRICT per side while price stays outside PDH/PDL
+            try {
+              let pdNow = null;
+              try {
+                pdNow = priorDayLevels(barsTf);
+              } catch (_) {}
+              const ckLock = String(sym) + "|" + String(setup.side);
+              if (pdNow && Number.isFinite(pdNow.high) && Number.isFinite(pdNow.low)) {
+                const outsideHigh = price > pdNow.high;
+                const outsideLow = price < pdNow.low;
+                const inside = !outsideHigh && !outsideLow;
+                if (inside) {
+                  delete scannerBreakoutLockRef.current[ckLock];
+                } else {
+                  const lock = scannerBreakoutLockRef.current[ckLock];
+                  if (lock && lock.locked) {
+                    whyBits.push(iv + "/" + mode + ": breakout already logged (wait re-enter)");
+                    continue;
+                  }
+                }
+                // ARM must not log when already outside (double-check)
+                if (mode === "arm" && (outsideHigh || outsideLow)) {
+                  whyBits.push(iv + ": arm blocked — already outside PD (pre-break only)");
+                  continue;
+                }
+              }
+            } catch (_) {}
+
             const key = setupEventKey(sym, iv, mode, setup.side, barTime);
             if (scannerSeenRef.current[key]) {
               whyBits.push(iv + "/" + mode + ": already logged");
@@ -4775,9 +4819,30 @@ function AppShell() {
               },
               touches: {},
               outcome: "open",
-              note: stage === "arm" ? "early map — not a full trigger" : "",
+              note: stage === "arm" ? "early map — pre-break only" : "",
               scannedAt: "dual-arm-trigger",
             });
+
+            // Lock this side for the breakout episode after first STRICT while outside
+            if (stage === "trigger" && setup.side) {
+              try {
+                let pdLock = null;
+                try {
+                  pdLock = priorDayLevels(barsTf);
+                } catch (_) {}
+                if (
+                  pdLock &&
+                  (price > pdLock.high || price < pdLock.low)
+                ) {
+                  const ckL = String(sym) + "|" + String(setup.side);
+                  scannerBreakoutLockRef.current[ckL] = {
+                    locked: true,
+                    at: barTime,
+                    dir: price > pdLock.high ? "high" : "low",
+                  };
+                }
+              } catch (_) {}
+            }
           }
         }
 

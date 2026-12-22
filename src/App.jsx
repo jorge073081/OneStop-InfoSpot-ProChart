@@ -1344,25 +1344,45 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
   } catch (_) {}
   let pdDetail = "Need more day structure";
   let pdStatus = "warn";
+  // pdApproach: for ARM pre-move — "upper half → PDH" / "lower half → PDL" while still inside range
+  let pdApproach = null; // "high" | "low" | null
   if (pd) {
     if (price > pd.high) {
       pdDetail = "Above PDH " + Number(pd.high).toPrecision(6);
       pdStatus = "pass";
+      pdApproach = "high";
     } else if (price < pd.low) {
       pdDetail = "Below PDL " + Number(pd.low).toPrecision(6);
       pdStatus = "pass";
+      pdApproach = "low";
     } else {
-      const nearBand = Math.max(Math.abs(price) * 0.0025, (pd.high - pd.low) * 0.03 || 0);
+      const range = Math.max(pd.high - pd.low, Math.abs(price) * 0.001);
+      const mid = (pd.high + pd.low) / 2;
+      // Tight door band (still used for messaging)
+      const nearBand = Math.max(Math.abs(price) * 0.0025, range * 0.03);
       const nearHigh = price >= pd.high - nearBand;
       const nearLow = price <= pd.low + nearBand;
-      if (isArm && (nearHigh || nearLow)) {
+      // Pre-move zones: upper 45% of day range (toward PDH) / lower 45% (toward PDL)
+      const upperGate = pd.low + range * 0.55;
+      const lowerGate = pd.low + range * 0.45;
+      const upperHalf = price >= upperGate;
+      const lowerHalf = price <= lowerGate;
+
+      if (isArm && (nearHigh || upperHalf)) {
+        pdApproach = "high";
         pdDetail = nearHigh
           ? "Near PDH " + Number(pd.high).toPrecision(6) + " (arm)"
-          : "Near PDL " + Number(pd.low).toPrecision(6) + " (arm)";
+          : "Approaching PDH · upper range (arm pre-move)";
+        pdStatus = "pass";
+      } else if (isArm && (nearLow || lowerHalf)) {
+        pdApproach = "low";
+        pdDetail = nearLow
+          ? "Near PDL " + Number(pd.low).toPrecision(6) + " (arm)"
+          : "Approaching PDL · lower range (arm pre-move)";
         pdStatus = "pass";
       } else {
         pdDetail = "Inside prior day range";
-        // Strict: fail (chop). Arm/Middle/Normal: warn only so scans can still surface structure.
+        // Strict: fail. Arm only in upper/lower approach zones (not dead mid-range).
         pdStatus = mode === "strict" ? "fail" : "warn";
       }
     }
@@ -1638,10 +1658,18 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       failed.push("Arm: tech must pass (|score| ≥ 2)");
       side = null;
     }
-    // Outside OR near PDH/PDL only — mid-range no longer arms
-    if (side && pd && pdStatus !== "pass") {
-      failed.push("Arm: need near or outside PDH/PDL");
-      side = null;
+    // Pre-move structure: must be approaching the matching side of the prior day
+    if (side && pd) {
+      if (pdStatus !== "pass") {
+        failed.push("Arm: need approach/near/outside PDH/PDL");
+        side = null;
+      } else if (side === "long" && pdApproach === "low") {
+        failed.push("Arm long: price leaning PDL — wait for upper range / PDH approach");
+        side = null;
+      } else if (side === "short" && pdApproach === "high") {
+        failed.push("Arm short: price leaning PDH — wait for lower range / PDL approach");
+        side = null;
+      }
     }
   }
   if (strict && side) {

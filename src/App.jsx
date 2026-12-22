@@ -1352,7 +1352,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       pdDetail = "Below PDL " + Number(pd.low).toPrecision(6);
       pdStatus = "pass";
     } else {
-      const nearBand = Math.max(Math.abs(price) * 0.004, (pd.high - pd.low) * 0.05 || 0);
+      const nearBand = Math.max(Math.abs(price) * 0.0025, (pd.high - pd.low) * 0.03 || 0);
       const nearHigh = price >= pd.high - nearBand;
       const nearLow = price <= pd.low + nearBand;
       if (isArm && (nearHigh || nearLow)) {
@@ -1381,17 +1381,15 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
     techStatus = "pass";
     passed.push("Tech score " + score + " (bearish)");
   } else if (Math.abs(score) >= 1.5) {
-    if (isArm) {
-      techStatus = "pass";
-      passed.push("Tech score " + score + " (arm soft)");
-    } else {
-      techStatus = strict ? "fail" : "warn";
-      failed.push(
-        strict
+    // Arm hardened: mild 1.5 is not enough — need |score| ≥ 2 like a clear lean
+    techStatus = strict || isArm ? "fail" : "warn";
+    failed.push(
+      isArm
+        ? "Arm: tech score " + score + " needs |score| ≥ 2"
+        : strict
           ? (mode === "middle" ? "Middle" : "Strict") + ": tech score " + score + " needs |score| ≥ 2"
           : "Tech score only " + score + " (need clearer lean)"
-      );
-    }
+    );
   } else {
     failed.push("Tech score " + score + " too neutral");
   }
@@ -1424,7 +1422,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
 
   // Volume
   let volStatus = "warn";
-  const volNeed = mode === "strict" ? 1.3 : mode === "middle" ? 1.15 : mode === "arm" ? 1.2 : 1.3;
+  const volNeed = mode === "strict" ? 1.3 : mode === "middle" ? 1.15 : mode === "arm" ? 1.25 : 1.3;
   if (volRatio >= volNeed) {
     volStatus = "pass";
     passed.push("Volume " + volRatio.toFixed(2) + "× average");
@@ -1543,19 +1541,20 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
   let reasons = [];
 
   if (isArm) {
-    // ARM: softer early map — LEAN TF + mild/strong score + structure preference
-    if ((score >= 2 || score >= 1.5) && tfTone === "up") {
+    // ARM hardened one notch: clear tech (|score| ≥ 2) + TF lean + near/outside PD + vol ≥ 1.25×
+    // Still earlier than Strict: allows "near" PDH/PDL, no regime hard-block, vol 1.25 vs 1.3
+    if (score >= 2 && tfTone === "up") {
       side = "long";
       reasons.push("Arm: tech " + score + " + TF ↑");
-    } else if ((score <= -2 || score <= -1.5) && tfTone === "down") {
+    } else if (score <= -2 && tfTone === "down") {
       side = "short";
       reasons.push("Arm: tech " + score + " + TF ↓");
     } else {
       if (tfTone !== "up" && tfTone !== "down") {
         failed.push("Arm: need TF LEAN ↑ or ↓");
       }
-      if (Math.abs(score) < 1.5) {
-        failed.push("Arm: |tech score| needs ≥ 1.5");
+      if (Math.abs(score) < 2) {
+        failed.push("Arm: |tech score| needs ≥ 2");
       }
     }
   } else if (strict) {
@@ -1628,7 +1627,7 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
   // Extra gates after side chosen (middle + strict share most; regime differs)
   if (isArm && side) {
     if (volStatus !== "pass") {
-      failed.push("Arm: volume must be ≥ 1.2×");
+      failed.push("Arm: volume must be ≥ 1.25×");
       side = null;
     }
     if (tfStatus !== "pass") {
@@ -1636,12 +1635,12 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
       side = null;
     }
     if (techStatus !== "pass") {
-      failed.push("Arm: tech must pass soft gate");
+      failed.push("Arm: tech must pass (|score| ≥ 2)");
       side = null;
     }
-    // Prefer structure: outside or near PDH/PDL (pdStatus pass from near-band logic)
-    if (side && pd && pdStatus === "fail") {
-      failed.push("Arm: not near/outside prior-day levels");
+    // Outside OR near PDH/PDL only — mid-range no longer arms
+    if (side && pd && pdStatus !== "pass") {
+      failed.push("Arm: need near or outside PDH/PDL");
       side = null;
     }
   }

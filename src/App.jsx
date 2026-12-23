@@ -1061,8 +1061,9 @@ function analyzeChart(bars, symbol) {
 function applyLiveTrade(prevBars, price, tradeSize, tradeTime, bucketSec) {
   if (!prevBars || !prevBars.length || !bucketSec) return prevBars;
   if (price == null || !Number.isFinite(price)) return prevBars;
-  const candleStart = Math.floor(tradeTime / bucketSec) * bucketSec;
+  const candleStart = Math.floor(Number(tradeTime) / bucketSec) * bucketSec;
   const lastBar = prevBars[prevBars.length - 1];
+  if (!lastBar || !Number.isFinite(lastBar.time)) return prevBars;
   if (candleStart === lastBar.time) {
     const updated = prevBars.slice();
     updated[updated.length - 1] = {
@@ -1076,21 +1077,65 @@ function applyLiveTrade(prevBars, price, tradeSize, tradeTime, bucketSec) {
     return updated;
   }
   if (candleStart > lastBar.time) {
-    var next = prevBars.concat([
-      {
-        time: candleStart,
-        open: price,
-        high: price,
-        low: price,
-        close: price,
-        volume: tradeSize || 0,
-      },
-    ]);
-    // Keep history bounded (stability)
+    // Only append when we advanced exactly one (or a few) buckets — large gaps need REST resync
+    const gap = candleStart - lastBar.time;
+    if (gap > bucketSec * 3) {
+      // Too large a hole: keep last state; caller should resync from REST
+      return prevBars;
+    }
+    var next = prevBars.slice();
+    var t = lastBar.time + bucketSec;
+    var bridgeClose = lastBar.close;
+    while (t < candleStart) {
+      next.push({
+        time: t,
+        open: bridgeClose,
+        high: bridgeClose,
+        low: bridgeClose,
+        close: bridgeClose,
+        volume: 0,
+      });
+      t += bucketSec;
+    }
+    next.push({
+      time: candleStart,
+      open: price,
+      high: price,
+      low: price,
+      close: price,
+      volume: tradeSize || 0,
+    });
     if (next.length > 800) next = next.slice(next.length - 800);
     return next;
   }
   return prevBars;
+}
+
+/** Merge REST bars with a live tip so resync does not yank the last tick. */
+function mergeResyncBars(restBars, liveBars) {
+  if (!restBars || !restBars.length) return liveBars || [];
+  if (!liveBars || !liveBars.length) return restBars;
+  const lastRest = restBars[restBars.length - 1];
+  const lastLive = liveBars[liveBars.length - 1];
+  if (!lastRest || !lastLive) return restBars;
+  // Same bucket: keep live OHLC tip (more recent ticks) but prefer REST open if present
+  if (lastRest.time === lastLive.time) {
+    const merged = restBars.slice();
+    merged[merged.length - 1] = {
+      time: lastRest.time,
+      open: lastRest.open,
+      high: Math.max(lastRest.high, lastLive.high),
+      low: Math.min(lastRest.low, lastLive.low),
+      close: lastLive.close,
+      volume: Math.max(lastRest.volume || 0, lastLive.volume || 0),
+    };
+    return merged;
+  }
+  // Live ahead by one bucket: append live tip
+  if (lastLive.time > lastRest.time) {
+    return restBars.concat([lastLive]);
+  }
+  return restBars;
 }
 
 
@@ -3498,33 +3543,7 @@ function AppShell() {
       const candleStart = Math.floor(tradeTime / bucketSec) * bucketSec;
 
       setBars((prevBars) => {
-        if (!prevBars.length) return prevBars;
-        const lastBar = prevBars[prevBars.length - 1];
-        if (candleStart === lastBar.time) {
-          const updated = prevBars.slice();
-          updated[updated.length - 1] = {
-            time: lastBar.time,
-            open: lastBar.open,
-            high: Math.max(lastBar.high, price),
-            low: Math.min(lastBar.low, price),
-            close: price,
-            volume: (lastBar.volume || 0) + (tradeSize || 0),
-          };
-          return updated;
-        }
-        if (candleStart > lastBar.time) {
-          return prevBars.slice(1).concat([
-            {
-              time: candleStart,
-              open: price,
-              high: price,
-              low: price,
-              close: price,
-              volume: tradeSize || 0,
-            },
-          ]);
-        }
-        return prevBars;
+        return applyLiveTrade(prevBars, price, tradeSize, tradeTime, bucketSec);
       });
 
       if (showMultiTfRef.current) {
@@ -3698,7 +3717,14 @@ function AppShell() {
               return updated;
             }
             if (liveBar.time > lastBar.time) {
-              return prevBars.slice(1).concat([liveBar]);
+              // Use shared gap logic (no slice(1) drift)
+              return applyLiveTrade(
+                prevBars,
+                liveBar.close,
+                liveBar.volume || 0,
+                liveBar.time,
+                INTERVAL_SECONDS[interval] || 86400
+              );
             }
             return prevBars;
           });
@@ -3732,10 +3758,46 @@ function AppShell() {
       connectBinance();
     }
 
+    // Periodic REST resync — stops live candles from drifting after long sessions / tab sleep
+    let resyncTimer = null;
+    const RESYNC_MS = 120 * 1000; // 2 minutes
+    const doResync = async function () {
+      if (isCancelled) return;
+      try {
+        const binanceInterval =
+          (INTERVALS.find(function (i) {
+            return i.id === interval;
+          }) || {}).binance || "1d";
+        const res = await fetchOHLCV(symbol, binanceInterval, 500);
+        if (isCancelled || !res || !res.bars || !res.bars.length) return;
+        setBars(function (prev) {
+          return mergeResyncBars(res.bars, prev);
+        });
+        if (res.source) setDataSource(res.source);
+      } catch (_) {
+        // soft fail — keep live stream
+      }
+    };
+    resyncTimer = window.setInterval(doResync, RESYNC_MS);
+    // Also resync when tab becomes visible again (common cause of misaligned candles)
+    const onVis = function () {
+      if (document.visibilityState === "visible") doResync();
+    };
+    document.addEventListener("visibilitychange", onVis);
+
     return () => {
       isCancelled = true;
       clearTimers();
       closeWs();
+      if (resyncTimer != null) {
+        try {
+          window.clearInterval(resyncTimer);
+        } catch (_) {}
+        resyncTimer = null;
+      }
+      try {
+        document.removeEventListener("visibilitychange", onVis);
+      } catch (_) {}
       if (tradeRaf != null) {
         try {
           window.cancelAnimationFrame(tradeRaf);

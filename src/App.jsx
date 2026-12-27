@@ -1931,6 +1931,50 @@ function buildSpotSetup(bars, alignInfo, funding, marketCtx, setupMode) {
     reasons.push("Size down: negative funding (shorts crowded)");
   }
 
+  // Reject "already won" setups — stops ARM spam that HITs on the same bar
+  if (side && Number.isFinite(t1) && Number.isFinite(price) && price > 0) {
+    const room = side === "long" ? (t1 - price) / price : (price - t1) / price;
+    const minRoom = isArm ? 0.004 : 0.0025; // ARM needs ~0.4% room to T1
+    if (room <= 0) {
+      failed.push(
+        (isArm ? "Arm" : "Setup") +
+          ": price already at/through T1 — not a fresh map"
+      );
+      side = null;
+    } else if (room < minRoom) {
+      failed.push(
+        (isArm ? "Arm" : "Setup") +
+          ": T1 too close (" +
+          (room * 100).toFixed(2) +
+          "%) — would instant-HIT"
+      );
+      side = null;
+    }
+  }
+
+  if (!side) {
+    return {
+      ok: true,
+      side: null,
+      title: "No clear spot setup",
+      detail: "Levels too tight to current price or already through T1.",
+      price: price,
+      score: score,
+      tfLabel: tfLabel,
+      reasons: reasons,
+      passed: passed,
+      failed: failed,
+      checklist: checklist,
+      breakdown: breakdown,
+      canPin: false,
+      strict: mode === "strict",
+      mode: mode,
+      modeLabel: mode === "strict" ? "Strict" : mode === "middle" ? "Middle" : mode === "arm" ? "Arm" : "Normal",
+      regime: buildRegime(marketCtx),
+      disclaimer: true,
+    };
+  }
+
   const fmt = function (x) {
     if (!Number.isFinite(x)) return "—";
     if (x >= 1000) return x.toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -4852,6 +4896,45 @@ function AppShell() {
               const lastMiss = scannerMissCooldownRef.current[ck] || 0;
               if (lastMiss && barTime - lastMiss < MISS_COOLDOWN_SEC) {
                 whyBits.push(iv + ": arm cooldown after miss");
+                continue;
+              }
+              // Only one open ARM per symbol+side (stops 15m spam)
+              const openArm = (setupLogRef.current || []).find(function (e) {
+                return (
+                  e &&
+                  e.stage === "arm" &&
+                  e.symbol === sym &&
+                  e.side === setup.side &&
+                  (e.outcome === "open" || !e.outcome) &&
+                  !e.triggerId
+                );
+              });
+              if (openArm) {
+                whyBits.push(iv + ": arm already open");
+                continue;
+              }
+              // Also block if a recent ARM exists on this side within 45m (even if HIT)
+              const recentArm = (setupLogRef.current || []).find(function (e) {
+                if (!e || e.stage !== "arm" || e.symbol !== sym || e.side !== setup.side)
+                  return false;
+                const bt = Number(e.barTime) || 0;
+                return barTime - bt < 45 * 60;
+              });
+              if (recentArm) {
+                whyBits.push(iv + ": arm cooldown 45m same side");
+                continue;
+              }
+            }
+
+            // Skip if setup levels imply instant HIT at current price
+            if (setup.t1 != null && Number.isFinite(setup.t1)) {
+              const t1n = Number(setup.t1);
+              if (setup.side === "long" && price >= t1n * 0.999) {
+                whyBits.push(iv + "/" + mode + ": already at T1");
+                continue;
+              }
+              if (setup.side === "short" && price <= t1n * 1.001) {
+                whyBits.push(iv + "/" + mode + ": already at T1");
                 continue;
               }
             }

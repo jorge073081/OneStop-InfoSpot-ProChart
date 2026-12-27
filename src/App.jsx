@@ -596,7 +596,10 @@ async function fetchMarketContext(symbol) {
   // Prefer server enrich route (Vercel secrets: CoinGecko, Twelve Data, FRED)
   try {
     const res = await fetch(
-      "/api/enrich?symbol=" + encodeURIComponent(symbol || "BTCUSDT")
+      "/api/enrich?symbol=" +
+        encodeURIComponent(symbol || "BTCUSDT") +
+        "&_t=" +
+        Date.now()
     );
     if (res.ok) {
       const en = await res.json();
@@ -1170,32 +1173,64 @@ function buildRegime(marketCtx) {
   let score = 0; // risk-on positive, risk-off negative
 
   const macro = marketCtx.macro || {};
+  const macroKeys = Object.keys(macro);
+  if (!macroKeys.length) {
+    factors.push({
+      name: "Macro",
+      detail: "No FRED series loaded — regime leans on asset context only",
+      dir: "flat",
+    });
+  }
+
   const vix = macro.VIXCLS;
   if (vix && Number.isFinite(vix.value)) {
     if (vix.value >= 28) {
       score -= 2;
       factors.push({ name: "VIX", detail: Number(vix.value).toFixed(1) + " elevated — risk-off pressure", dir: "down" });
-    } else if (vix.value >= 20) {
-      score -= 1;
+    } else if (vix.value >= 22) {
+      score -= 1.5;
+      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " elevated", dir: "down" });
+    } else if (vix.value >= 18) {
+      score -= 0.5;
       factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " firm", dir: "down" });
-    } else if (vix.value <= 14) {
-      score += 1;
+    } else if (vix.value <= 13) {
+      score += 1.5;
       factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " calm", dir: "up" });
+    } else if (vix.value <= 16) {
+      score += 0.5;
+      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " soft", dir: "up" });
     } else {
-      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " neutral", dir: "flat" });
+      factors.push({ name: "VIX", detail: vix.value.toFixed(1) + " mid", dir: "flat" });
     }
   }
 
   const y10 = macro.DGS10;
   if (y10 && Number.isFinite(y10.value)) {
-    if (y10.change != null && y10.change > 0.08) {
+    // Prefer multi-day move (change5) — daily change is often ~0 around holidays
+    const yCh =
+      y10.change5 != null && Number.isFinite(y10.change5)
+        ? y10.change5
+        : y10.change;
+    if (yCh != null && yCh > 0.05) {
       score -= 1;
-      factors.push({ name: "10Y", detail: y10.value.toFixed(2) + "% rising — tighter bias", dir: "down" });
-    } else if (y10.change != null && y10.change < -0.08) {
+      factors.push({
+        name: "10Y",
+        detail: y10.value.toFixed(2) + "% rising (" + (yCh > 0 ? "+" : "") + yCh.toFixed(2) + ") — tighter bias",
+        dir: "down",
+      });
+    } else if (yCh != null && yCh < -0.05) {
       score += 1;
-      factors.push({ name: "10Y", detail: y10.value.toFixed(2) + "% falling — easier bias", dir: "up" });
+      factors.push({
+        name: "10Y",
+        detail: y10.value.toFixed(2) + "% falling (" + yCh.toFixed(2) + ") — easier bias",
+        dir: "up",
+      });
     } else {
-      factors.push({ name: "10Y", detail: y10.value.toFixed(2) + "%", dir: "flat" });
+      factors.push({
+        name: "10Y",
+        detail: y10.value.toFixed(2) + "%" + (y10.date ? " · " + y10.date : ""),
+        dir: "flat",
+      });
     }
   }
 
@@ -1204,30 +1239,55 @@ function buildRegime(marketCtx) {
     if (curve.value < 0) {
       score -= 1;
       factors.push({ name: "Curve", detail: "Inverted " + curve.value.toFixed(2), dir: "down" });
+    } else if (curve.value < 0.25) {
+      score -= 0.5;
+      factors.push({ name: "Curve", detail: "Flat " + curve.value.toFixed(2), dir: "down" });
     } else {
       factors.push({ name: "Curve", detail: curve.value.toFixed(2) + " (normal)", dir: "flat" });
     }
   }
 
   const dxy = macro.DTWEXBGS;
-  if (dxy && Number.isFinite(dxy.value) && dxy.change != null) {
-    if (dxy.change > 0.5) {
+  if (dxy && Number.isFinite(dxy.value)) {
+    const dCh =
+      dxy.change5 != null && Number.isFinite(dxy.change5)
+        ? dxy.change5
+        : dxy.change;
+    if (dCh != null && dCh > 0.35) {
       score -= 0.5;
       factors.push({ name: "Dollar", detail: "Rising — headwind for risk", dir: "down" });
-    } else if (dxy.change < -0.5) {
+    } else if (dCh != null && dCh < -0.35) {
       score += 0.5;
       factors.push({ name: "Dollar", detail: "Softening — softer headwind", dir: "up" });
+    } else if (dCh != null) {
+      factors.push({ name: "Dollar", detail: "Steady (" + dCh.toFixed(2) + ")", dir: "flat" });
     }
   }
 
   const cg = marketCtx;
   if (cg.change24h != null && Number.isFinite(cg.change24h)) {
-    if (cg.change24h >= 4) {
+    if (cg.change24h >= 3) {
       score += 1;
       factors.push({ name: "Asset 24h", detail: "+" + cg.change24h.toFixed(1) + "%", dir: "up" });
-    } else if (cg.change24h <= -4) {
+    } else if (cg.change24h <= -3) {
       score -= 1;
       factors.push({ name: "Asset 24h", detail: cg.change24h.toFixed(1) + "%", dir: "down" });
+    } else if (Math.abs(cg.change24h) >= 1.5) {
+      score += cg.change24h > 0 ? 0.5 : -0.5;
+      factors.push({
+        name: "Asset 24h",
+        detail: (cg.change24h > 0 ? "+" : "") + cg.change24h.toFixed(1) + "%",
+        dir: cg.change24h > 0 ? "up" : "down",
+      });
+    }
+  }
+  if (cg.change7d != null && Number.isFinite(cg.change7d)) {
+    if (cg.change7d >= 8) {
+      score += 0.5;
+      factors.push({ name: "Asset 7d", detail: "+" + cg.change7d.toFixed(1) + "%", dir: "up" });
+    } else if (cg.change7d <= -8) {
+      score -= 0.5;
+      factors.push({ name: "Asset 7d", detail: cg.change7d.toFixed(1) + "%", dir: "down" });
     }
   }
   if (cg.rank != null && cg.rank > 100) {
@@ -1257,18 +1317,20 @@ function buildRegime(marketCtx) {
     label = "Risk-on";
     tone = "up";
     summary = "Macro/context leans constructive. Still respect structure — this is regime, not a signal.";
-  } else if (score < 0) {
+  } else if (score <= -0.5) {
     label = "Cautious";
     tone = "down";
     summary = "Slight defensive lean. Treat long setups as lower conviction.";
-  } else if (score > 0) {
+  } else if (score >= 0.5) {
     label = "Mild risk-on";
     tone = "up";
     summary = "Slight constructive lean. Do not force entries.";
   } else {
     label = "Neutral";
     tone = "muted";
-    summary = "Mixed macro/asset context. Chart structure matters more than regime today.";
+    summary = macroKeys.length
+      ? "Macro mixed / quiet. Chart structure matters more than regime today."
+      : "Macro series missing — Neutral by default. Check FRED key / Analysis status.";
   }
 
   return {

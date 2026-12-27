@@ -2836,6 +2836,7 @@ function AppShell() {
   }, [symbol, interval]);
 
   // Dual scanner feeds: always keep 15m + 1H bars for current symbol
+  // IMPORTANT: do NOT depend on `bars` — live ticks would restart this effect every trade
   useEffect(function () {
     if (!scannerOn || !symbol) return undefined;
     let cancelled = false;
@@ -2853,17 +2854,17 @@ function AppShell() {
       }
     }
     function refresh() {
+      const liveBars = scannerBarsRef.current;
       // Prefer live main chart bars when TF matches
-      if (interval === "15m" && bars && bars.length) {
-        scannerTfBarsRef.current["15m"] = bars;
+      if (interval === "15m" && liveBars && liveBars.length) {
+        scannerTfBarsRef.current["15m"] = liveBars;
       }
-      if (interval === "1h" && bars && bars.length) {
-        scannerTfBarsRef.current["1h"] = bars;
+      if (interval === "1h" && liveBars && liveBars.length) {
+        scannerTfBarsRef.current["1h"] = liveBars;
       }
-      if (interval !== "15m") loadTf("15m");
-      if (interval !== "1h") loadTf("1h");
-      if (interval === "15m") loadTf("15m"); // still refresh periodically
-      if (interval === "1h") loadTf("1h");
+      // REST refresh both TFs on a fixed cadence (not every tick)
+      loadTf("15m");
+      loadTf("1h");
     }
     refresh();
     const t = window.setInterval(refresh, 20000);
@@ -2871,7 +2872,18 @@ function AppShell() {
       cancelled = true;
       window.clearInterval(t);
     };
-  }, [scannerOn, symbol, interval, bars]);
+  }, [scannerOn, symbol, interval]);
+
+  // Keep 15m/1h scanner cache pointed at live bars between REST refreshes
+  useEffect(function () {
+    if (!scannerOn) return;
+    if (interval === "15m" && bars && bars.length) {
+      scannerTfBarsRef.current["15m"] = bars;
+    }
+    if (interval === "1h" && bars && bars.length) {
+      scannerTfBarsRef.current["1h"] = bars;
+    }
+  }, [scannerOn, interval, bars]);
 
 
   useEffect(function () {

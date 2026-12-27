@@ -35,12 +35,19 @@ async function fredSeries(seriesId, apiKey) {
   if (!obs.length) return null;
   const latest = parseFloat(obs[0].value);
   const prev = obs[1] ? parseFloat(obs[1].value) : null;
+  // Prefer ~5 business observations back for regime (day-to-day change is often ~0)
+  const back = obs[Math.min(5, obs.length - 1)]
+    ? parseFloat(obs[Math.min(5, obs.length - 1)].value)
+    : null;
+  const change = prev != null && Number.isFinite(prev) ? latest - prev : null;
+  const change5 = back != null && Number.isFinite(back) ? latest - back : change;
   return {
     id: seriesId,
     date: obs[0].date,
     value: latest,
     prev: prev,
-    change: prev != null && Number.isFinite(prev) ? latest - prev : null,
+    change: change,
+    change5: change5,
   };
 }
 
